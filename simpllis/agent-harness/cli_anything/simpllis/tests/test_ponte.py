@@ -74,7 +74,12 @@ def test_leitura_leva_so_as_os_no_formato_do_preco_certo():
     assert leitura["formato"] == "simpllis.assistencia.v1" and leitura["situacao"] == "ok"
     assert leitura["desde"] == (date(2026, 12, 16) - timedelta(days=30)).isoformat()
     por_numero = {o["numero"]: o for o in leitura["os"]}
-    assert sorted(por_numero) == ["29093", "29100"]
+    assert sorted(o["numero"] for o in leitura["os"] if ponte.e_os(o)) == ["29093", "29100"]
+    # O que não é OS vai só com número e situação (sem cliente), para o Preço Certo desfazer a OS
+    # antiga que deixou de ser OS.
+    assert por_numero["29101"] == {"id": "30029101", "numero": "29101", "status": "venda",
+                                   "entrada": por_numero["29101"]["entrada"], "valor": 0, "itens": []}
+    assert por_numero["29102"]["itens"] == [] and "cliente" not in por_numero["29102"]
     paga, aberta = por_numero["29093"], por_numero["29100"]
     assert paga["status"] == "venda" and paga["pagaEm"] and paga["valor"] == 300.0
     assert paga["itens"] == [
@@ -110,7 +115,7 @@ def test_ciclo_le_e_manda_com_a_chave():
     assert estado == "ok"
     [(metodo, auth, corpo)] = recebidos
     assert metodo == "POST" and auth == "Bearer " + SEGREDO
-    assert corpo["situacao"] == "ok" and len(corpo["os"]) == 2
+    assert corpo["situacao"] == "ok" and len([o for o in corpo["os"] if ponte.e_os(o)]) == 2
     assert "2 OS enviadas" in logs[-1]
 
 

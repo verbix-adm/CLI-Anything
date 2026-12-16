@@ -32,7 +32,7 @@ from ..utils.session import _locked_save_json
 from ..utils.simpllis_backend import AuthRequired, SimpllisClient, SimpllisError
 from . import movimentos as mov
 from . import ordens
-from .models import DEFAULT_TZ
+from .models import DEFAULT_TZ, parse_datetime
 
 FORMATO = "simpllis.assistencia.v1"
 PREFIXO_CHAVE = "pcs1."
@@ -161,6 +161,27 @@ def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str,
     }
 
 
+def nao_e_os(record: dict[str, Any]) -> dict[str, Any]:
+    """A movimento that is not an OS (no service, or deleted in Simpllis), with no customer data.
+
+    Preço Certo marks it out if it was an OS before (e.g. an old OS paid today and then undone);
+    if it never was, nothing is stored.
+    """
+    entrada = parse_datetime(record.get("data_hora_cadastro"))
+    return {
+        "id": str(record.get("id_movimento")),
+        "numero": str(record.get("codigo_movimento")),
+        "status": "venda" if mov.status_nome(record) == "venda" else "orcamento",
+        "entrada": _iso(entrada),
+        "valor": 0,
+        "itens": [],
+    }
+
+
+def e_os(item_da_leitura: dict[str, Any]) -> bool:
+    return any(i["tipo"] == "servico" for i in item_da_leitura["itens"])
+
+
 def _agora() -> datetime:
     return datetime.now(DEFAULT_TZ)
 
@@ -182,10 +203,14 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
     vistos: dict[str, dict[str, Any]] = {}
     for r in registros:
         chave = str(r.get("id_movimento"))
-        if chave in vistos or not mov.ativo(r) or mov.status_nome(r) not in ("orcamento", "venda"):
+        if chave in vistos:
+            continue
+        if not mov.ativo(r) or mov.status_nome(r) not in ("orcamento", "venda"):
+            vistos[chave] = nao_e_os(r)
             continue
         det = ordens.detalhe_cacheado(client, r, cache)
         if not mov.tem_servico(det.get("itens") or []):
+            vistos[chave] = nao_e_os(r)
             continue
         vistos[chave] = os_da_leitura(client, r, det, cache)
     _poda_cache(cache, {str(r.get("id_movimento")) for r in registros})
@@ -301,8 +326,9 @@ def ciclo(chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | No
     except (httpx.HTTPError, SimpllisError) as exc:
         log(f"{hora} Li {len(leitura['os'])} OS, mas não consegui mandar ao Preço Certo ({exc}).")
         return "erro"
-    abertas = sum(1 for o in leitura["os"] if o["status"] == "orcamento")
-    log(f"{hora} {len(leitura['os'])} OS enviadas ao Preço Certo ({abertas} abertas).")
+    os_ = [o for o in leitura["os"] if e_os(o)]
+    abertas = sum(1 for o in os_ if o["status"] == "orcamento")
+    log(f"{hora} {len(os_)} OS enviadas ao Preço Certo ({abertas} abertas).")
     return "ok"
 
 

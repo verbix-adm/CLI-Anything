@@ -362,8 +362,9 @@ def ponte_leitura(dias: int) -> None:
         data = ponte.montar_leitura(SimpllisClient(auto_login=False), cache=ponte.carregar_cache(), dias=dias)
     except (SimpllisError, AuthRequired) as exc:
         _fail(str(exc))
-    abertas = sum(1 for o in data["os"] if o["status"] == "orcamento")
-    _out(data, f"{len(data['os'])} OS desde {data['desde']} ({abertas} abertas).")
+    os_ = [o for o in data["os"] if ponte.e_os(o)]
+    abertas = sum(1 for o in os_ if o["status"] == "orcamento")
+    _out(data, f"{len(os_)} OS desde {data['desde']} ({abertas} abertas).")
 
 
 # ── REPL ──────────────────────────────────────────────────────────────
