@@ -37,6 +37,14 @@ def _it(nome, tipo, valor, grupo):
             "nome_item_grupo": grupo}
 
 
+def test_quantidade_do_item():
+    from cli_anything.simpllis.core.ponte import _item
+    assert _item({**_it("LOJISTA - software", 1, 120, ""), "quantidade": "3.0000000000"})["quantidade"] == 3.0
+    assert _item(_it("Capa", 0, 60, "ACESSORIOS"))["quantidade"] == 1.0
+    assert _item({**_it("x", 1, 1, ""), "quantidade": "abc"})["quantidade"] == 1.0
+    assert _item({**_it("x", 1, 1, ""), "quantidade": "0"})["quantidade"] == 1.0
+
+
 def test_ler_chave_do_preco_certo():
     lida = ponte.ler_chave("  " + _chave() + "\n")
     assert lida.url == URL and lida.segredo == SEGREDO
@@ -83,8 +91,9 @@ def test_leitura_leva_so_as_os_no_formato_do_preco_certo():
     paga, aberta = por_numero["29093"], por_numero["29100"]
     assert paga["status"] == "venda" and paga["pagaEm"] and paga["valor"] == 300.0
     assert paga["itens"] == [
-        {"nome": "troca de bateria", "tipo": "servico", "grupo": "Serviço de assistência", "valor": 240.0},
-        {"nome": "Capa Case", "tipo": "produto", "grupo": "ACESSORIOS", "valor": 60.0},
+        {"nome": "troca de bateria", "tipo": "servico", "grupo": "Serviço de assistência", "valor": 240.0,
+         "quantidade": 1.0},
+        {"nome": "Capa Case", "tipo": "produto", "grupo": "ACESSORIOS", "valor": 60.0, "quantidade": 1.0},
     ]
     assert paga["aparelho"] == "iPhone 12 azul" and paga["telefone"] == "67999990000"
     assert paga["id"] == "30029093" and paga["vendedor"] == "Geral Loja 1"

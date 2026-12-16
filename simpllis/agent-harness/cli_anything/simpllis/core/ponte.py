@@ -125,12 +125,22 @@ def _valor(item: dict[str, Any]) -> float:
         return 0.0
 
 
+def _quantidade(item: dict[str, Any]) -> float:
+    """How many of the item the OS has (a lojista OS brings 3 phones on one service line)."""
+    try:
+        q = round(float(item.get("quantidade") or 1), 3)
+    except (TypeError, ValueError):
+        return 1.0
+    return q if 0 < q <= 10_000 else 1.0
+
+
 def _item(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "nome": _corta(item.get("nome"), LIMITES["item_nome"]),
         "tipo": "servico" if mov.e_servico(item) else "produto",
         "grupo": _corta(item.get("nome_item_grupo"), LIMITES["item_grupo"]),
         "valor": _valor(item),
+        "quantidade": _quantidade(item),
     }
 
 
