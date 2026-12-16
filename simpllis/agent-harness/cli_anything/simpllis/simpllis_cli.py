@@ -95,6 +95,50 @@ def auth_status() -> None:
     _out(info, "\n".join(f"  {k}: {v}" for k, v in info.items()))
 
 
+@auth.command("import-cookies")
+@click.argument("cookie", required=False)
+@click.option("--file", "cookie_file", type=click.Path(exists=True, dir_okay=False),
+              help="Arquivo com o cabeçalho Cookie copiado do navegador.")
+@click.option("--check/--no-check", default=True, show_default=True,
+              help="Confere a sessão chamando o Simpllis logo depois de importar.")
+def auth_import_cookies(cookie: str | None, cookie_file: str | None, check: bool) -> None:
+    """Usa a sessão de um navegador já logado (cole o cabeçalho Cookie, ou '-' para ler da entrada).
+
+    Útil porque o login do Simpllis tem reCAPTCHA: uma pessoa entra no Chrome,
+    copia o Cookie em DevTools → Network → Request Headers e importa aqui.
+    """
+    if cookie_file:
+        with open(cookie_file, encoding="utf-8") as f:
+            raw_text = f.read()
+    elif cookie in (None, "-"):
+        raw_text = sys.stdin.read()
+    else:
+        raw_text = cookie
+    cookies = session_mod.parse_cookie_header(raw_text)
+    if not cookies:
+        _fail("Nenhum cookie encontrado. Cole o valor da linha 'Cookie:' inteiro.")
+    sess = session_mod.session_from_cookies(cookies, config.base_url())
+    session_mod.save(sess)
+    session_mod._locked_save_json(config.storage_state_file(), session_mod.storage_state_from_session(sess), indent=2)
+    info: dict[str, Any] = {"ok": True, "cookies": sorted(cookies), "checked": False}
+    if check:
+        client = SimpllisClient(auto_login=False)
+        try:
+            data = client.get(config.base_url().rstrip("/") + "/v1/login/empresas")
+            info.update(checked=True, valid=True, sample=data if isinstance(data, (dict, list)) else str(data)[:300])
+        except AuthRequired as exc:
+            info.update(checked=True, valid=False, error=str(exc))
+        except SimpllisError as exc:
+            info.update(checked=True, valid=None, error=str(exc))
+        finally:
+            client.close()
+    human = f"✓ {len(cookies)} cookies importados: {', '.join(sorted(cookies))}"
+    if info.get("checked"):
+        human += {True: "\n  Sessão válida ✓", False: f"\n  Sessão recusada: {info.get('error')}",
+                  None: f"\n  Não deu para conferir: {info.get('error')}"}[info.get("valid")]
+    _out(info, human)
+
+
 @auth.command("logout")
 def auth_logout() -> None:
     """Apaga a sessão salva."""

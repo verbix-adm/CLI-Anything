@@ -263,3 +263,53 @@ def test_cli_help_and_status_json():
     assert r.exit_code == 0
     r = runner.invoke(cli, ["--json", "endpoints", "show"])
     assert json.loads(r.output)["ordens_list"]["path"] == "/api/os"
+
+
+# ── cookie import (manual login in a real browser) ─────────────────────
+def test_parse_cookie_header_variants():
+    from cli_anything.simpllis.utils import session as s
+
+    assert s.parse_cookie_header("a=1; b=x%3D2;") == {"a": "1", "b": "x%3D2"}
+    assert s.parse_cookie_header("Cookie: XSRF-TOKEN=abc%3D; simpllis_session=zz") == {
+        "XSRF-TOKEN": "abc%3D", "simpllis_session": "zz"}
+    copied = ":authority: simpllis.app\naccept: */*\ncookie: k=v; t=a=b\nuser-agent: x"
+    assert s.parse_cookie_header(copied) == {"k": "v", "t": "a=b"}
+    assert s.parse_cookie_header("  'k=v'  ") == {"k": "v"}
+    assert s.parse_cookie_header("nada aqui") == {}
+    curl_b = ("curl 'https://simpllis.app/app/vendas/nova-venda' \\\n  -H 'accept: text/html' \\\n"
+              "  -b 'XSRF-TOKEN=a%3D; simpllis_session=s1' \\\n  -H 'user-agent: Mozilla'")
+    assert s.parse_cookie_header(curl_b) == {"XSRF-TOKEN": "a%3D", "simpllis_session": "s1"}
+    curl_h = "curl 'https://simpllis.app/v1/x' -H 'accept: */*' -H $'cookie: k=v; j=w' --compressed"
+    assert s.parse_cookie_header(curl_h) == {"k": "v", "j": "w"}
+    assert s.parse_cookie_header("curl 'https://maps.googleapis.com/x' -H 'accept: */*'") == {}
+    ui_copy = "accept\n*/*\ncookie\nXSRF-TOKEN=a%3D; sid=9\nuser-agent\nMozilla"
+    assert s.parse_cookie_header(ui_copy) == {"XSRF-TOKEN": "a%3D", "sid": "9"}
+    google_only = ("Request URL\nhttps://analytics.google.com/g/collect?v=2&tid=G-1\n"
+                   "cache-control\npublic, max-age=31536000\n:authority\nanalytics.google.com")
+    assert s.parse_cookie_header(google_only) == {}
+
+
+def test_session_from_cookies_replays_xsrf_and_storage_state():
+    from cli_anything.simpllis.utils import session as s
+
+    sess = s.session_from_cookies({"XSRF-TOKEN": "abc%3D", "sid": "1"}, "https://simpllis.app/")
+    assert sess["base_url"] == "https://simpllis.app"
+    assert {c["domain"] for c in sess["cookies"]} == {"simpllis.app"}
+    assert s.request_headers(sess) == {"X-XSRF-TOKEN": "abc="}
+    state = s.storage_state_from_session(sess)
+    assert len(state["cookies"]) == 2 and all(c["secure"] for c in state["cookies"])
+
+
+def test_cli_import_cookies_saves_session(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from cli_anything.simpllis import simpllis_cli
+    from cli_anything.simpllis.utils import session as s
+
+    monkeypatch.setenv("SIMPLLIS_HOME", str(tmp_path))
+    res = CliRunner().invoke(simpllis_cli.cli, ["--json", "auth", "import-cookies", "--no-check"],
+                             input="Cookie: XSRF-TOKEN=t%3D; laravel_session=abc\n")
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.output)
+    assert out["ok"] and out["cookies"] == ["XSRF-TOKEN", "laravel_session"]
+    assert (tmp_path / "storage_state.json").exists()
+    assert s.load(tmp_path / "session.json")["source"] == "import-cookies"
