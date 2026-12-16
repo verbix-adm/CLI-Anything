@@ -16,7 +16,7 @@ from typing import Any
 
 import click
 
-from .core import discovery, ordens, vendas
+from .core import discovery, ordens, ponte, vendas
 from .core.models import DEFAULT_TZ
 from .utils import config, endpoints as endpoints_mod, session as session_mod
 from .utils.simpllis_backend import AuthRequired, SimpllisClient, SimpllisError
@@ -286,6 +286,86 @@ def vendas_resumo(dia: datetime | None) -> None:
     _out(data, human)
 
 
+# ── ponte (Preço Certo) ───────────────────────────────────────────────
+@cli.group("ponte")
+def ponte_group() -> None:
+    """Ponte do Simpllis → Preço Certo (roda no computador da loja)."""
+
+
+@ponte_group.command("ligar")
+@click.argument("chave", required=False)
+@click.option("--conferir/--sem-conferir", default=True, help="Pergunta ao Preço Certo se a chave vale.")
+def ponte_ligar(chave: str | None, conferir: bool) -> None:
+    """Guarda a chave gerada no Preço Certo (Operação → Ponte do Simpllis)."""
+    if not chave:
+        chave = click.prompt("Cole a chave da ponte (Preço Certo → Operação → Ponte do Simpllis)",
+                             hide_input=False)
+    try:
+        lida = ponte.ler_chave(chave)
+        if conferir:
+            ponte.conferir(lida)
+    except ponte.PonteErro as exc:
+        _fail(str(exc))
+    except Exception as exc:  # noqa: BLE001 - network
+        _fail(f"Não consegui falar com o Preço Certo ({exc}). Confira a internet e tente de novo.")
+    ponte.salvar_chave(lida)
+    host = lida.url.split("/")[2]
+    _out({"ok": True, "url": lida.url}, f"Chave guardada. A ponte manda as OS para {host}.")
+
+
+@ponte_group.command("status")
+def ponte_status() -> None:
+    """Mostra para onde a ponte manda e se a chave vale."""
+    try:
+        lida = ponte.carregar_chave()
+        ponte.conferir(lida)
+    except ponte.PonteErro as exc:
+        _fail(str(exc))
+    except Exception as exc:  # noqa: BLE001 - network
+        _fail(f"Não consegui falar com o Preço Certo ({exc}).")
+    _out({"ok": True, "url": lida.url}, f"Chave vale. A ponte manda as OS para {lida.url.split('/')[2]}.")
+
+
+@ponte_group.command("entrar")
+def ponte_entrar() -> None:
+    """Abre o Simpllis no navegador para uma pessoa entrar (o login tem "Não sou um robô")."""
+    from .utils import browser_backend
+
+    click.echo("Entre no Simpllis na janela que vai abrir e escolha a empresa 2313. Ela fecha sozinha.")
+    try:
+        browser_backend.entrar_manual()
+    except Exception as exc:  # noqa: BLE001 - window closed, browser missing
+        _fail(f"O login não terminou ({exc}).")
+    _out({"ok": True}, "Login guardado.")
+
+
+@ponte_group.command("rodar")
+@click.option("--intervalo", type=float, default=ponte.INTERVALO_S, show_default=True, help="Segundos.")
+@click.option("--uma-vez", is_flag=True, help="Uma leitura só (para testar).")
+@click.option("--sem-navegador", is_flag=True, help="Não abre o navegador quando o Simpllis pedir login.")
+def ponte_rodar(intervalo: float, uma_vez: bool, sem_navegador: bool) -> None:
+    """Lê o Simpllis e manda as OS ao Preço Certo a cada minuto (Ctrl+C para parar)."""
+    try:
+        ponte.rodar(intervalo=intervalo, abrir_navegador=not sem_navegador, uma_vez=uma_vez,
+                    log=lambda msg: click.echo(msg))
+    except ponte.PonteErro as exc:
+        _fail(str(exc))
+    except KeyboardInterrupt:
+        click.echo("Ponte parada.")
+
+
+@ponte_group.command("leitura")
+@click.option("--dias", type=int, default=ponte.JANELA_DIAS, show_default=True)
+def ponte_leitura(dias: int) -> None:
+    """Mostra a leitura que seria mandada (sem mandar)."""
+    try:
+        data = ponte.montar_leitura(SimpllisClient(auto_login=False), cache=ponte.carregar_cache(), dias=dias)
+    except (SimpllisError, AuthRequired) as exc:
+        _fail(str(exc))
+    abertas = sum(1 for o in data["os"] if o["status"] == "orcamento")
+    _out(data, f"{len(data['os'])} OS desde {data['desde']} ({abertas} abertas).")
+
+
 # ── REPL ──────────────────────────────────────────────────────────────
 @cli.command("repl")
 def repl() -> None:
@@ -301,6 +381,7 @@ def repl() -> None:
         "auth import-cookies": "usa a sessão de um navegador logado",
         "os list [--abertas] [--dias N] | os show N": "ordens de serviço",
         "vendas resumo [--dia AAAA-MM-DD]": "total vendido",
+        "ponte ligar|status|entrar|rodar|leitura": "ponte para o Preço Certo",
         "raw GET /caminho": "chamada direta",
         "endpoints show|set": "mapa de endpoints",
         "exit": "sair",

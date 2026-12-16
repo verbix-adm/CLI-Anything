@@ -307,6 +307,71 @@ def login(
     return snap
 
 
+def _canal_padrao() -> str | None:
+    """On Windows use the Edge that ships with it (no browser download needed)."""
+    import sys
+
+    if config.chromium_path() or config.browser_channel():
+        return config.browser_channel()
+    return "msedge" if sys.platform.startswith("win") else None
+
+
+def entrar_manual(base_url: str | None = None, timeout_ms: int = 0) -> dict[str, Any]:
+    """Open Simpllis in a visible browser and wait for a person to log in.
+
+    The Simpllis login has reCAPTCHA ("Não sou um robô"), so a person does it;
+    this never tries to get around it. E-mail and password are filled in when
+    SIMPLLIS_EMAIL / SIMPLLIS_PASSWORD are set. The browser profile is kept in
+    ``SIMPLLIS_HOME/navegador`` so the next login is quicker. Returns the
+    session snapshot (also saved to ``session.json``). ``timeout_ms=0`` waits
+    as long as it takes; closing the window raises.
+    """
+    from . import session as session_mod
+
+    base_url = (base_url or config.base_url()).rstrip("/")
+    sync_playwright = _import_playwright()
+    email, password = config.credentials()
+    with sync_playwright() as p:
+        kwargs: dict[str, Any] = {"headless": False, "locale": "pt-BR", "no_viewport": True}
+        if config.chromium_path():
+            kwargs["executable_path"] = config.chromium_path()
+        elif _canal_padrao():
+            kwargs["channel"] = _canal_padrao()
+        try:
+            context = p.chromium.launch_persistent_context(str(config.home() / "navegador"), **kwargs)
+        except Exception as exc:  # pragma: no cover - depends on install
+            raise BrowserUnavailable(f"Não consegui abrir o navegador ({exc}).") from exc
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(base_url + config.LOGIN_PATH, wait_until="domcontentloaded", timeout=60000)
+            if config.LOGIN_PATH in page.url and email and password:
+                email_input = _first_visible(page, EMAIL_SELECTORS)
+                password_input = _first_visible(page, PASSWORD_SELECTORS)
+                if email_input is not None and password_input is not None:
+                    email_input.fill(email)
+                    password_input.fill(password)
+            # A pessoa marca "Não sou um robô", entra e escolhe a empresa; espera sair do /auth.
+            page.wait_for_url(lambda url: "/auth" not in url, timeout=timeout_ms)
+            try:
+                page.wait_for_load_state("networkidle", timeout=20000)
+            except Exception:
+                pass
+            snap = {
+                "base_url": base_url,
+                "landing_url": page.url,
+                "created_at": time.time(),
+                "cookies": context.cookies(),
+                "headers": {},
+                "method": "browser-manual",
+                "source": "entrar",
+            }
+            context.storage_state(path=str(config.storage_state_file()))
+        finally:
+            context.close()
+    session_mod.save(snap)
+    return snap
+
+
 def _page_outline(page) -> dict[str, Any]:
     try:
         return page.evaluate(

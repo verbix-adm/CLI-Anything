@@ -41,3 +41,34 @@ See `SIMPLLIS.md` for the architecture and the endpoint map.
 - O Simpllis não registra técnico nem prazo dessas OS: isso vem da Bancada do Preço Certo. O pipeline do Simpllis não é usado.
 - Senhas de aparelho do cadastro do cliente são descartadas na leitura.
 - **Sessão:** o login tem reCAPTCHA. Basta o cookie `_bsid` de um navegador logado (`auth import-cookies`).
+
+## Ponte para o Preço Certo (assistência técnica)
+
+`ponte` runs on the store PC (Windows) and sends the service orders to the
+Preço Certo app every minute, authorised by the key the admin generates there
+(Operação → Ponte do Simpllis). Contract `simpllis.assistencia.v1`: Preço Certo
+`docs/ASSISTENCIA.md`. It only reads Simpllis.
+
+- **Install on Windows:** download this folder and double-click
+  `windows/instalar-ponte.bat`. It installs Python (winget) and this package,
+  asks for the key, and puts the bridge in the Windows Startup folder. On
+  Windows the login window uses the Edge that ships with Windows (no browser
+  download).
+- **Login:** the Simpllis login has reCAPTCHA, so a person logs in. When
+  Simpllis asks for a login, the bridge tells Preço Certo (`situacao: "login"`,
+  shown in Operação) and opens Simpllis in a browser window; whoever is at the
+  PC logs in and picks company 2313. The browser profile lives in
+  `~/.cli-anything-simpllis/navegador`.
+- Each round lists the last 30 days (`tipo` tudo) plus today's sales, opens the
+  detail of each movimento once (cache in `ponte-cache.json`, reopened only
+  when Simpllis reports a change), keeps the ones with a service item and
+  sends them. First round ~1 min; then ~6 s.
+
+```bash
+cli-anything-simpllis ponte ligar pcs1.xxxx   # key from Preço Certo (checked with a GET)
+cli-anything-simpllis ponte entrar            # opens Simpllis for a person to log in
+cli-anything-simpllis ponte rodar             # loop, every 60 s (Ctrl+C stops)
+cli-anything-simpllis ponte rodar --uma-vez --sem-navegador
+cli-anything-simpllis --json ponte leitura    # what would be sent, without sending
+cli-anything-simpllis ponte status
+```

@@ -1,0 +1,335 @@
+"""Ponte do Simpllis → Preço Certo.
+
+Runs on the store PC. Every minute it reads the service orders (OS) from
+Simpllis with the session of whoever logged in there, and POSTs them to the
+Preço Certo app (``/api/assistencia/ponte``), authorised by the key the admin
+generated in Preço Certo (Operação → Ponte do Simpllis). It only reads
+Simpllis; nothing is ever written there.
+
+Contract (``simpllis.assistencia.v1``) is documented in Preço Certo
+``docs/ASSISTENCIA.md`` and validated by ``parsePonte`` (``lib/assistencia.ts``).
+
+When Simpllis asks for a login (the login page has reCAPTCHA, so a person must
+do it), the bridge tells Preço Certo (``situacao: "login"``) and, when allowed,
+opens a browser window on the store PC for someone to log in.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import threading
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+from ..utils import config
+from ..utils.session import _locked_save_json
+from ..utils.simpllis_backend import AuthRequired, SimpllisClient, SimpllisError
+from . import movimentos as mov
+from . import ordens
+from .models import DEFAULT_TZ
+
+FORMATO = "simpllis.assistencia.v1"
+PREFIXO_CHAVE = "pcs1."
+JANELA_DIAS = 30
+INTERVALO_S = 60
+# Same caps as Preço Certo (lib/assistencia.ts): never let one odd OS reject the whole reading.
+LIMITES = {"cliente": 160, "telefone": 40, "aparelho": 160, "defeito": 1000, "vendedor": 120,
+           "item_nome": 200, "item_grupo": 120}
+MAX_ITENS = 80
+
+
+class PonteErro(RuntimeError):
+    """Something the person at the store PC must fix (message is in Portuguese)."""
+
+
+@dataclass
+class Chave:
+    url: str
+    segredo: str
+
+
+# ── chave ───────────────────────────────────────────────────────────────
+def ler_chave(texto: str) -> Chave:
+    """Decode the key copied from Preço Certo: ``pcs1.`` + base64url({"u": url, "k": secret})."""
+    texto = (texto or "").strip()
+    if not texto.startswith(PREFIXO_CHAVE):
+        raise PonteErro("Essa não é a chave da ponte. Copie de novo em Operação → Ponte do Simpllis.")
+    corpo = texto[len(PREFIXO_CHAVE):]
+    try:
+        dados = json.loads(base64.urlsafe_b64decode(corpo + "=" * (-len(corpo) % 4)).decode("utf-8"))
+        url, segredo = str(dados["u"]), str(dados["k"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise PonteErro("A chave veio cortada. Copie de novo em Operação → Ponte do Simpllis.") from exc
+    seguro = url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith(
+        "http://localhost")
+    if not seguro or len(segredo) < 32:
+        raise PonteErro("A chave veio cortada. Copie de novo em Operação → Ponte do Simpllis.")
+    return Chave(url=url, segredo=segredo)
+
+
+def arquivo_chave() -> Path:
+    return config.home() / "ponte.json"
+
+
+def arquivo_cache() -> Path:
+    return config.home() / "ponte-cache.json"
+
+
+def salvar_chave(chave: Chave) -> None:
+    _locked_save_json(arquivo_chave(), {"url": chave.url, "segredo": chave.segredo}, indent=2)
+    try:
+        arquivo_chave().chmod(0o600)
+    except OSError:  # pragma: no cover - Windows
+        pass
+
+
+def carregar_chave() -> Chave:
+    try:
+        dados = json.loads(arquivo_chave().read_text(encoding="utf-8"))
+        return Chave(url=dados["url"], segredo=dados["segredo"])
+    except (OSError, ValueError, KeyError) as exc:
+        raise PonteErro("A ponte ainda não tem a chave. Rode: cli-anything-simpllis ponte ligar <chave>") from exc
+
+
+def carregar_cache() -> dict[str, Any]:
+    try:
+        dados = json.loads(arquivo_cache().read_text(encoding="utf-8"))
+        return dados if isinstance(dados, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def salvar_cache(cache: dict[str, Any]) -> None:
+    _locked_save_json(arquivo_cache(), cache)
+
+
+# ── leitura ─────────────────────────────────────────────────────────────
+def _corta(valor: Any, limite: int) -> str:
+    return " ".join(str(valor or "").split())[:limite]
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt else None
+
+
+def _valor(item: dict[str, Any]) -> float:
+    try:
+        return round(float(item.get("valor_final") or item.get("valor") or 0), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _item(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "nome": _corta(item.get("nome"), LIMITES["item_nome"]),
+        "tipo": "servico" if mov.e_servico(item) else "produto",
+        "grupo": _corta(item.get("nome_item_grupo"), LIMITES["item_grupo"]),
+        "valor": _valor(item),
+    }
+
+
+def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
+                  cache: dict[str, Any]) -> dict[str, Any]:
+    """One OS in the bridge format (never the device passcode: parsing drops it)."""
+    os_ = ordens.montar(client, record, det, cache)
+    status = mov.status_nome(record)
+    try:
+        valor = round(float(os_.valor or 0), 2)
+    except (TypeError, ValueError):
+        valor = 0.0
+    return {
+        "id": str(record.get("id_movimento")),
+        "numero": str(record.get("codigo_movimento")),
+        "status": status,
+        "entrada": _iso(os_.entrada),
+        "pagaEm": _iso(os_.concluida_em) if status == "venda" else None,
+        "prazo": _iso(os_.prazo),
+        "atualizadaEm": _iso(os_.atualizada_em),
+        "valor": valor,
+        "cliente": _corta(os_.cliente, LIMITES["cliente"]),
+        "telefone": _corta(os_.telefone, LIMITES["telefone"]),
+        "aparelho": _corta(os_.aparelho, LIMITES["aparelho"]),
+        "defeito": _corta(os_.defeito, LIMITES["defeito"]),
+        "vendedor": _corta(record.get("vendedor_nome"), LIMITES["vendedor"]),
+        "itens": [_item(i) for i in (det.get("itens") or [])][:MAX_ITENS],
+    }
+
+
+def _agora() -> datetime:
+    return datetime.now(DEFAULT_TZ)
+
+
+def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, dias: int = JANELA_DIAS,
+                   hoje: date | None = None) -> dict[str, Any]:
+    """Every OS of the last ``dias`` days (open and paid) plus the ones paid today.
+
+    Raises ``AuthRequired`` when Simpllis asks for a login. Each movimento's
+    detail is fetched once and kept in ``cache`` until Simpllis reports a change.
+    """
+    cache = cache if cache is not None else {}
+    hoje = hoje or _agora().date()
+    desde = hoje - timedelta(days=dias)
+    registros = mov.listar(client, desde, hoje, tipo="tudo")
+    # A venda paga hoje de um orçamento antigo também entra (o Simpllis a lista pela data da venda,
+    # mas a lista de vendas do dia garante).
+    registros += mov.listar(client, hoje, hoje, tipo="vendas")
+    vistos: dict[str, dict[str, Any]] = {}
+    for r in registros:
+        chave = str(r.get("id_movimento"))
+        if chave in vistos or not mov.ativo(r) or mov.status_nome(r) not in ("orcamento", "venda"):
+            continue
+        det = ordens.detalhe_cacheado(client, r, cache)
+        if not mov.tem_servico(det.get("itens") or []):
+            continue
+        vistos[chave] = os_da_leitura(client, r, det, cache)
+    _poda_cache(cache, {str(r.get("id_movimento")) for r in registros})
+    return {
+        "formato": FORMATO,
+        "situacao": "ok",
+        "geradoEm": datetime.now(timezone.utc).isoformat(),
+        "desde": desde.isoformat(),
+        "os": list(vistos.values()),
+    }
+
+
+def _poda_cache(cache: dict[str, Any], vivos: set[str]) -> None:
+    """Forget details of movimentos that left the window (keeps the cache file small)."""
+    movs = cache.get("mov")
+    if isinstance(movs, dict):
+        for chave in [k for k in movs if k not in vivos]:
+            movs.pop(chave, None)
+
+
+def aviso(situacao: str) -> dict[str, Any]:
+    return {"formato": FORMATO, "situacao": situacao, "geradoEm": datetime.now(timezone.utc).isoformat()}
+
+
+# ── envio ───────────────────────────────────────────────────────────────
+def _resposta(resp: httpx.Response) -> dict[str, Any]:
+    if resp.status_code == 200:
+        try:
+            return resp.json()
+        except ValueError:
+            return {"ok": True}
+    if resp.status_code == 401:
+        raise PonteErro("A chave da ponte não vale mais. Gere outra no Preço Certo (Operação → Ponte do "
+                        "Simpllis) e rode: cli-anything-simpllis ponte ligar <chave>")
+    if resp.status_code == 404:
+        raise PonteErro("A ponte está desligada no Preço Certo (Operação → Ponte do Simpllis).")
+    if resp.status_code == 400:
+        raise PonteErro("O Preço Certo recusou a leitura (formato). Atualize a ponte.")
+    raise SimpllisError(f"Preço Certo respondeu {resp.status_code}.")
+
+
+def enviar(chave: Chave, corpo: dict[str, Any], transport: httpx.BaseTransport | None = None,
+           timeout: float = 30.0) -> dict[str, Any]:
+    with httpx.Client(transport=transport, timeout=timeout) as http:
+        resp = http.post(chave.url, json=corpo, headers={"Authorization": "Bearer " + chave.segredo})
+    return _resposta(resp)
+
+
+def conferir(chave: Chave, transport: httpx.BaseTransport | None = None) -> None:
+    """GET with the key: Preço Certo says if it is valid (nothing is written)."""
+    with httpx.Client(transport=transport, timeout=20.0) as http:
+        resp = http.get(chave.url, headers={"Authorization": "Bearer " + chave.segredo})
+    _resposta(resp)
+
+
+# ── ciclo ───────────────────────────────────────────────────────────────
+class _Batimento(threading.Thread):
+    """While someone logs into Simpllis, keep telling Preço Certo "login" every minute."""
+
+    def __init__(self, chave: Chave, intervalo: float, transport: httpx.BaseTransport | None = None):
+        super().__init__(daemon=True)
+        self.chave, self.intervalo, self.transport = chave, intervalo, transport
+        self.parar = threading.Event()
+
+    def run(self) -> None:
+        while not self.parar.wait(self.intervalo):
+            try:
+                enviar(self.chave, aviso("login"), transport=self.transport)
+            except Exception:  # noqa: BLE001 - best effort heartbeat
+                pass
+
+
+def ciclo(chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | None = None,
+          log: Callable[[str], None] = print, intervalo: float = INTERVALO_S,
+          client_factory: Callable[[], SimpllisClient] | None = None,
+          transport: httpx.BaseTransport | None = None) -> str:
+    """One round: read Simpllis and send. Returns "ok", "login" or "erro".
+
+    ``entrar`` opens the browser for a person to log in (blocks until done).
+    Raises ``PonteErro`` when the key no longer works or the bridge is off.
+    """
+    client = (client_factory or (lambda: SimpllisClient(auto_login=False)))()
+    hora = _agora().strftime("%H:%M")
+    try:
+        leitura = montar_leitura(client, cache=cache)
+    except AuthRequired:
+        enviar(chave, aviso("login"), transport=transport)
+        if entrar is None:
+            log(f"{hora} O Simpllis pediu login. Entre no Simpllis neste computador.")
+            return "login"
+        log(f"{hora} O Simpllis pediu login. Entre no Simpllis na janela do navegador que abriu.")
+        batimento = _Batimento(chave, intervalo, transport)
+        batimento.start()
+        try:
+            entrar()
+            log(_agora().strftime("%H:%M") + " Login feito. Voltando a ler o Simpllis.")
+        except Exception as exc:  # noqa: BLE001 - window closed, browser missing…
+            log(f"{hora} O login não terminou ({exc}). Tento de novo em instantes.")
+        finally:
+            batimento.parar.set()
+        return "login"
+    except (httpx.HTTPError, SimpllisError) as exc:
+        log(f"{hora} Não consegui ler o Simpllis ({exc}).")
+        try:
+            enviar(chave, aviso("erro"), transport=transport)
+        except (httpx.HTTPError, SimpllisError):
+            pass
+        return "erro"
+    finally:
+        client.close()
+    try:
+        resposta = enviar(chave, leitura, transport=transport)
+    except (httpx.HTTPError, SimpllisError) as exc:
+        log(f"{hora} Li {len(leitura['os'])} OS, mas não consegui mandar ao Preço Certo ({exc}).")
+        return "erro"
+    abertas = sum(1 for o in leitura["os"] if o["status"] == "orcamento")
+    log(f"{hora} {len(leitura['os'])} OS enviadas ao Preço Certo ({abertas} abertas).")
+    return "ok"
+
+
+def rodar(*, intervalo: float = INTERVALO_S, abrir_navegador: bool = True, uma_vez: bool = False,
+          log: Callable[[str], None] = print) -> None:
+    """The bridge loop (Ctrl+C to stop)."""
+    chave = carregar_chave()
+    cache = carregar_cache()
+    entrar = None
+    if abrir_navegador:
+        from ..utils import browser_backend
+
+        def entrar() -> None:
+            browser_backend.entrar_manual()
+
+    log("Ponte do Simpllis ligada. Deixe esta janela aberta (pode minimizar).")
+    while True:
+        inicio = time.monotonic()
+        try:
+            ciclo(chave, cache, entrar=entrar, log=log, intervalo=intervalo)
+        except PonteErro as exc:
+            log(_agora().strftime("%H:%M ") + str(exc))
+        except (httpx.HTTPError, SimpllisError) as exc:
+            log(_agora().strftime("%H:%M ") + f"Sem conexão com o Preço Certo ({exc}).")
+        except Exception as exc:  # noqa: BLE001 - the bridge never stops by itself
+            log(_agora().strftime("%H:%M ") + f"Erro inesperado ({exc!r}). Tento de novo em instantes.")
+        salvar_cache(cache)
+        if uma_vez:
+            return
+        time.sleep(max(5.0, intervalo - (time.monotonic() - inicio)))
