@@ -25,3 +25,18 @@ cli-anything-simpllis --json raw GET /some/internal/endpoint -p page=1
 ```
 
 See `SIMPLLIS.md` for the architecture and the endpoint map.
+
+## Como o Simpllis guarda as OS (mapeado em dez/2026)
+
+| O quê | Chamada interna | Observação |
+|---|---|---|
+| Lista de movimentos | `POST /v2/movimento/lista` | datas `dd/mm/aaaa`, 20 por página, cursor em `data.next_page_url` |
+| Detalhe de uma OS | `POST /v1/movimento/operacoesComMercadoriasDetalhe` `{"tipo":"venda","id":<id_movimento>}` | devolve a tela (HTML); cada serviço vem em `adicionaItemCarrinho({...})` |
+| Quadro do Simpllis | `GET /v2/pipeline/board` | colunas e cartões do pipeline deles |
+
+- **OS = movimento.** A loja abre a OS como **orçamento** (`status` 0, serviço "avaliação e orçamento" a R$ 0,00, defeito em `observacao`). Quando o cliente paga, o mesmo número vira **venda** (`status` 1, `data_hora_venda` = hora do pagamento).
+- O número que as pessoas usam é `codigo_movimento`; `data_hora_cadastro` é a entrada.
+- Orçamento com R$ 0,00 = ainda sem orçamento; com valor = orçamento feito.
+- Orçamentos que mantêm o texto padrão "Valor do aparelho a vista" são de venda de aparelho, não de assistência.
+- O Simpllis não registra técnico nem prazo nessas OS: isso vem da Bancada do Preço Certo.
+- **Sessão:** o login tem reCAPTCHA. Basta o cookie `_bsid` de um navegador logado (`auth import-cookies`); o token `auth_bearer_token` vale 24 h.

@@ -204,10 +204,12 @@ class SimpllisClient:
         headers = session_mod.request_headers(self.session or {})
         resp = client.request(method.upper(), self.build_url(path), params=params, json=json_body, headers=headers)
         if self._looks_like_login(resp):
-            if _retry and self.auto_login:
+            imported = (self.session or {}).get("source") == "import-cookies"
+            if _retry and self.auto_login and not imported:
                 self.login()
                 return self.request(method, path, params=params, json_body=json_body, _retry=False)
-            raise AuthRequired("Sessão do Simpllis expirou. Rode: cli-anything-simpllis auth login")
+            raise AuthRequired("Sessão do Simpllis expirou. Entre no Simpllis pelo navegador (o login tem "
+                               "reCAPTCHA) e rode: cli-anything-simpllis auth import-cookies")
         if resp.status_code >= 400:
             raise SimpllisError(f"{method.upper()} {resp.url} -> HTTP {resp.status_code}: {resp.text[:300]}")
         self._persist_cookies()

@@ -6,22 +6,21 @@ from datetime import date, datetime
 from typing import Any
 
 from ..utils.simpllis_backend import SimpllisClient
+from . import movimentos as mov
 from .models import DEFAULT_TZ, Venda, normalize_venda
 
 
 def listar_dia(client: SimpllisClient, dia: date | None = None) -> list[Venda]:
     dia = dia or datetime.now(DEFAULT_TZ).date()
-    entry = client.endpoints.get("vendas_list") or {}
-    fmt = entry.get("date_format") or "%Y-%m-%d"
-    params: dict[str, Any] = {}
-    if entry.get("date_from_param"):
-        params[entry["date_from_param"]] = dia.strftime(fmt)
-    if entry.get("date_to_param"):
-        params[entry["date_to_param"]] = dia.strftime(fmt)
-    records = client.fetch_list(entry, params)
+    records = mov.listar(client, dia, dia, tipo="vendas")
     fields = client.endpoints["fields"]["venda"]
-    vendas = [normalize_venda(r, fields) for r in records]
-    # Defensive: keep only sales dated on the requested day when a date is known.
+    vendas = []
+    for r in records:
+        v = normalize_venda(r, fields)
+        v.status = mov.status_nome(r)
+        v.cancelada = not mov.ativo(r)
+        vendas.append(v)
+    # The list filters by sale date; keep that guarantee when a date is known.
     return [v for v in vendas if v.data is None or v.data.astimezone(DEFAULT_TZ).date() == dia]
 
 

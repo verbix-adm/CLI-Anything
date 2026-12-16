@@ -115,6 +115,8 @@ class OrdemServico:
     valor: float | None = None
     atualizada_em: datetime | None = None
     link: str = ""
+    servicos: list[str] = field(default_factory=list)
+    assistencia: bool | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def to_dict(self, include_raw: bool = False) -> dict[str, Any]:

@@ -1,1 +1,30 @@
-{}
+{
+  "_comment": "Mapped from the Simpllis web app in Dec/2026. Lists/details live in core/movimentos.py; these are the field names of POST /v2/movimento/lista records.",
+  "ordem_link": "/app/vendas/{id}/editar",
+  "fields": {
+    "ordem": {
+      "id": ["id_movimento"],
+      "numero": ["codigo_movimento"],
+      "cliente": ["pessoa", "client.nome", "pessoa_dados.nome"],
+      "telefone": ["pessoa_dados.celular", "pessoa_dados.telefone", "client.telefone"],
+      "aparelho": [],
+      "defeito": ["observacao"],
+      "status": ["status"],
+      "entrada": ["data_hora_cadastro"],
+      "prazo": [],
+      "concluida_em": ["data_hora_venda"],
+      "tecnico": [],
+      "valor": ["valor"],
+      "atualizada_em": ["data_hora_registro"]
+    },
+    "venda": {
+      "id": ["codigo_movimento"],
+      "valor": ["valor"],
+      "data": ["data_hora_venda"],
+      "status": ["status"],
+      "cancelada": [],
+      "vendedor": ["vendedor_nome", "seller.nome"]
+    }
+  },
+  "venda_status_ignorar": ["orcamento", "estorno", "devolucao", "bloqueada"]
+}

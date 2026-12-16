@@ -188,43 +188,116 @@ def test_redirect_to_login_page_is_auth_failure():
 
 def test_fetch_list_paginates():
     eps = endpoints.load()
-    eps["ordens_list"].update({"path": "/api/os", "items_path": "data", "page_param": "page", "per_page": 2,
-                               "per_page_param": "per_page"})
+    entry = dict(eps["ordens_list"], path="/api/os", items_path="data", page_param="page", per_page=2,
+                 per_page_param="per_page")
     pages = {"1": [{"numero": 1}, {"numero": 2}], "2": [{"numero": 3}]}
 
     def handler(req):
         return httpx.Response(200, json={"data": pages[req.url.params["page"]]})
 
-    items = ordens.listar(_client(handler, eps=eps))
-    assert [o.numero for o in items] == ["1", "2", "3"]
+    items = _client(handler, eps=eps).fetch_list(entry)
+    assert [i["numero"] for i in items] == [1, 2, 3]
 
 
-def test_vendas_resumo_ignora_canceladas():
-    eps = endpoints.load()
-    eps["vendas_list"].update({"path": "/api/vendas", "items_path": "data", "date_from_param": "de",
-                               "date_to_param": "ate"})
-    hoje = datetime.now(DEFAULT_TZ).strftime("%d/%m/%Y")
-    data = [
-        {"id": 1, "total": 100, "data": f"{hoje} 10:00", "status": "Finalizada"},
-        {"id": 2, "total": 50, "data": f"{hoje} 11:00", "status": "Cancelada"},
-        {"id": 3, "total": "200,00", "data": f"{hoje} 12:00", "status": "Finalizada"},
-    ]
-    seen = {}
+# ── Simpllis movimentos (real endpoint shapes, mocked) ─────────────────
+def _mov(codigo, status=0, valor="0.0000000000", obs="tela quebrada", ativo=1, venda="2026-12-16 10:00:00",
+         cadastro="2026-12-16T14:00:00.000000Z"):
+    return {"id_movimento": 30000000 + codigo, "codigo_movimento": codigo, "status": status, "ativo": ativo,
+            "valor": valor, "observacao": obs, "data_hora_venda": venda, "data_hora_cadastro": cadastro,
+            "data_hora_registro": cadastro, "pessoa": f"Cliente {codigo}", "vendedor_nome": "Geral Loja 1",
+            "pessoa_dados": {"nome": f"Cliente {codigo}", "telefone": "(67) 9 9999-0000"}}
 
+
+def _lista_handler(pages, seen=None):
     def handler(req):
-        seen.update(dict(req.url.params))
-        return httpx.Response(200, json={"data": data})
+        assert req.method == "POST" and req.url.path == "/v2/movimento/lista"
+        body = json.loads(req.content or b"{}")
+        if seen is not None:
+            seen.append(body)
+        key = req.url.params.get("cursor", "")
+        rows, nxt = pages[key]
+        return httpx.Response(200, json={"data": {"data": rows, "next_page_url":
+                                                  f"https://simpllis.app/v2/movimento/lista?cursor={nxt}" if nxt else None},
+                                         "hasMorePages": bool(nxt)})
+    return handler
 
-    r = vendas.resumo_dia(_client(handler, eps=eps))
+
+def test_os_abertas_pagina_e_filtra():
+    seen = []
+    pages = {"": ([_mov(29094), _mov(29095, status=1)], "c2"),
+             "c2": ([_mov(29090, obs="Valor do aparelho a vista: ..."), _mov(29080, valor="240.00"),
+                     _mov(29070, ativo=0)], None)}
+    items = ordens.listar(_client(_lista_handler(pages, seen)), abertas=True, dias=30)
+    assert [o.numero for o in items] == ["29094", "29080"]
+    assert items[1].valor == 240.0 and items[0].status == "orcamento" and items[0].defeito == "tela quebrada"
+    assert items[0].link == "https://simpllis.app/app/vendas/30029094/editar"
+    assert seen[0]["tipo"] == "-1" and len(seen) == 2 and seen[0] == seen[1]
+
+
+def test_vendas_resumo_do_dia():
+    from cli_anything.simpllis.core import movimentos
+
+    hoje = datetime.now(DEFAULT_TZ).strftime("%Y-%m-%d")
+    pages = {"": ([_mov(1, status=1, valor="100.00", venda=f"{hoje} 10:00:00"),
+                   _mov(2, status=1, valor="50.00", venda=f"{hoje} 11:00:00", ativo=0),
+                   _mov(3, status=1, valor="200.00", venda=f"{hoje} 12:00:00"),
+                   _mov(4, status=1, valor="999.00", venda="2020-01-01 12:00:00")], None)}
+    seen = []
+    r = vendas.resumo_dia(_client(_lista_handler(pages, seen)))
     assert r["total"] == 300.0 and r["quantidade"] == 2 and r["ignoradas"] == 1
-    assert "de" in seen and "ate" in seen
+    assert seen[0]["tipo"] == movimentos.TIPOS["vendas"]
+    assert seen[0]["dataInicial"] == seen[0]["dataFinal"] == datetime.now(DEFAULT_TZ).strftime("%d/%m/%Y")
 
 
-def test_unconfigured_endpoint_message():
-    from cli_anything.simpllis.utils.simpllis_backend import SimpllisError
+DETALHE_HTML = """<script> window.idMovimento = '30791047';
+  adicionaItemCarrinho({"id_movimento_item":1,"nome":"troca de bateria","valor":"240.0000000000",
+    "nome_item_grupo":"Servi\u00e7o de assist\u00eancia","vendedor_dados":"{}"});
+  adicionaItemCarrinho({"id_movimento_item":2,"nome":"pel\u00edcula","nome_item_grupo":"Acess\u00f3rios"});
+</script>
+<input type="hidden" id="observacaoMovimento" name="observacao_movimento"
+       value="bateria estufada &amp; delay">
+<input type="hidden" id="dataEntregaMovimento" name="data_entrega_movimento" value="2026-12-18 17:00:00">
+<input type="hidden" id="ordemServicoPessoaItem" name="ordem_servico_pessoa_item"
+       value="{&quot;Nome modelo&quot;:&quot;iPhone 11&quot;,&quot;Cor&quot;:&quot;preto&quot;}">
+"""
 
-    with pytest.raises(SimpllisError, match="não configurado"):
-        ordens.listar(_client(lambda r: httpx.Response(200, json=[])))
+
+def test_parse_detalhe_itens_e_aparelho():
+    from cli_anything.simpllis.core import movimentos
+
+    det = movimentos.parse_detalhe(DETALHE_HTML)
+    assert [i["nome"] for i in det["itens"]] == ["troca de bateria", "película"]
+    assert det["observacao"] == "bateria estufada & delay" and det["data_entrega"] == "2026-12-18 17:00:00"
+    assert movimentos.nome_aparelho(det["aparelho"]) == "iPhone 11 preto"
+    assert movimentos.tem_servico_assistencia(det["itens"])
+    assert movimentos.parse_detalhe("")["itens"] == []
+
+
+def test_os_show_busca_por_numero_e_detalha():
+    def handler(req):
+        if req.url.path == "/v2/movimento/lista":
+            assert json.loads(req.content)["palavra"] == "29093"
+            return httpx.Response(200, json={"data": {"data": [_mov(18376, status=1), _mov(29093)]},
+                                             "hasMorePages": False})
+        assert req.url.path == "/v1/movimento/operacoesComMercadoriasDetalhe"
+        assert json.loads(req.content) == {"tipo": "venda", "id": 30029093}
+        return httpx.Response(200, text=DETALHE_HTML, headers={"content-type": "text/html"})
+
+    os_ = ordens.obter(_client(handler), "#29093")
+    assert os_.numero == "29093" and os_.servicos == ["troca de bateria", "película"]
+    assert os_.aparelho == "iPhone 11 preto" and os_.assistencia is True
+    assert os_.prazo.hour == 17
+
+
+def test_imported_session_does_not_try_browser_login():
+    def handler(req):
+        return httpx.Response(401, json={"message": "Unauthenticated."})
+
+    client = _client(handler, sess={"source": "import-cookies", "cookies": [{"name": "_bsid", "value": "x",
+                                                                            "domain": "simpllis.app"}]},
+                     auto_login=True)
+    with pytest.raises(AuthRequired, match="import-cookies"):
+        ordens.listar(client, abertas=True)
 
 
 # ── discovery ─────────────────────────────────────────────────────────
