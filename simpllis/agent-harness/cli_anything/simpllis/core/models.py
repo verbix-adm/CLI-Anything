@@ -116,6 +116,7 @@ class OrdemServico:
     atualizada_em: datetime | None = None
     link: str = ""
     servicos: list[str] = field(default_factory=list)
+    valor_servicos: float | None = None
     assistencia: bool | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -171,10 +172,12 @@ class Venda:
     status: str = ""
     vendedor: str = ""
     cancelada: bool = False
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["data"] = _iso(self.data)
+        data.pop("raw", None)
         return data
 
 

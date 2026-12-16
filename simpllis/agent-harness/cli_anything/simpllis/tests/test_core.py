@@ -208,57 +208,129 @@ def _mov(codigo, status=0, valor="0.0000000000", obs="tela quebrada", ativo=1, v
             "pessoa_dados": {"nome": f"Cliente {codigo}", "telefone": "(67) 9 9999-0000"}}
 
 
-def _lista_handler(pages, seen=None):
+def _item(nome, tipo=1, valor="100.0000000000"):
+    return {"id_movimento_item": 1, "nome": nome, "tipo": tipo, "valor": valor, "valor_final": valor}
+
+
+def _detalhe_html(itens, aparelho=None, entrega=""):
+    calls = "\n".join(f"adicionaItemCarrinho({json.dumps(i)});" for i in itens)
+    dev = json.dumps(aparelho or {}).replace('"', "&quot;") if aparelho else ""
+    return (f"<script>{calls}</script>"
+            f'<input type="hidden" id="dataEntregaMovimento" name="data_entrega_movimento" value="{entrega}">'
+            f'<input type="hidden" id="ordemServicoPessoaItem" name="ordem_servico_pessoa_item" value="{dev}">')
+
+
+def _simpllis(pages, detalhes, seen=None, devices=None, fones=None, calls=None):
+    """Mock of the Simpllis endpoints used by core/movimentos.py."""
     def handler(req):
-        assert req.method == "POST" and req.url.path == "/v2/movimento/lista"
         body = json.loads(req.content or b"{}")
-        if seen is not None:
-            seen.append(body)
-        key = req.url.params.get("cursor", "")
-        rows, nxt = pages[key]
-        return httpx.Response(200, json={"data": {"data": rows, "next_page_url":
-                                                  f"https://simpllis.app/v2/movimento/lista?cursor={nxt}" if nxt else None},
-                                         "hasMorePages": bool(nxt)})
+        if calls is not None:
+            calls.append(req.url.path)
+        if req.url.path == "/v2/movimento/lista":
+            if seen is not None:
+                seen.append(body)
+            rows, nxt = pages[req.url.params.get("cursor", "")]
+            return httpx.Response(200, json={"data": {"data": rows, "next_page_url":
+                                                      f"https://simpllis.app/v2/movimento/lista?cursor={nxt}" if nxt else None},
+                                             "hasMorePages": bool(nxt)})
+        if req.url.path == "/v1/movimento/operacoesComMercadoriasDetalhe":
+            return httpx.Response(200, text=detalhes[body["id"]], headers={"content-type": "text/html"})
+        if req.url.path == "/v1/pessoa/buscarItensPessoa":
+            return httpx.Response(200, json=(devices or {}).get(body["id_pessoa"], {}))
+        if req.url.path == "/v1/pessoa/buscaPessoaDados":
+            return httpx.Response(200, json=[{"celulares": json.dumps([{"number": (fones or {}).get(body["id_pessoa"], "")}])}])
+        raise AssertionError(req.url.path)
     return handler
 
 
-def test_os_abertas_pagina_e_filtra():
+def _mov_p(codigo, pessoa=7, **kw):
+    r = _mov(codigo, **kw)
+    r["id_pessoa"] = pessoa
+    r["pessoa_dados"] = {"nome": r["pessoa"]}
+    return r
+
+
+def test_os_sao_movimentos_com_servico():
     seen = []
-    pages = {"": ([_mov(29094), _mov(29095, status=1)], "c2"),
-             "c2": ([_mov(29090, obs="Valor do aparelho a vista: ..."), _mov(29080, valor="240.00"),
-                     _mov(29070, ativo=0)], None)}
-    items = ordens.listar(_client(_lista_handler(pages, seen)), abertas=True, dias=30)
-    assert [o.numero for o in items] == ["29094", "29080"]
-    assert items[1].valor == 240.0 and items[0].status == "orcamento" and items[0].defeito == "tela quebrada"
-    assert items[0].link == "https://simpllis.app/app/vendas/30029094/editar"
+    pages = {"": ([_mov_p(29094), _mov_p(29095, status=1)], "c2"),
+             "c2": ([_mov_p(29080, valor="240.00"), _mov_p(29070, ativo=0), _mov_p(29060)], None)}
+    detalhes = {30029094: _detalhe_html([_item("avaliacao e orçamento", valor="0")]),
+                30029095: _detalhe_html([_item("troca de tela")]),
+                30029080: _detalhe_html([_item("bateria", valor="240"), _item("película", tipo=0, valor="40")],
+                                        aparelho={"Nome modelo": "iPhone 11", "Cor": "preto", "senha": "1234"}),
+                30029060: _detalhe_html([_item("cabo", tipo=0)])}
+    devices = {7: {"itens": {"1114": {"nome_tipo": "dispositivo", "atributos": {"1": "Nome modelo", "4": "Cor", "8": "senha"},
+                                      "itens": {"1": {"1": "iPhone 8", "4": "branco", "8": "0000", "ativo": 1},
+                                                "2": {"1": "iPhone 12", "4": "desligado", "8": "1111", "ativo": 1}}}}}}
+    cache: dict = {}
+    calls: list = []
+    client = _client(_simpllis(pages, detalhes, seen, devices, {7: "67999990000"}, calls))
+    abertas = ordens.listar(client, abertas=True, dias=30, cache=cache)
+    assert [o.numero for o in abertas] == ["29094", "29080"]
+    a, b = abertas
+    assert a.aparelho == "iPhone 12" and a.telefone == "67999990000" and a.servicos == ["avaliacao e orçamento"]
+    assert b.aparelho == "iPhone 11 preto" and b.valor_servicos == 240.0 and b.valor == 240.0
     assert seen[0]["tipo"] == "-1" and len(seen) == 2 and seen[0] == seen[1]
+    assert a.link == "https://simpllis.app/app/vendas/30029094/editar"
+    # cache: a second pass opens nothing new
+    n = len([c for c in calls if c != "/v2/movimento/lista"])
+    ordens.listar(client, abertas=True, dias=30, cache=cache)
+    assert len([c for c in calls if c != "/v2/movimento/lista"]) == n
+    todas = ordens.listar(_client(_simpllis(pages, detalhes, devices=devices)), dias=30)
+    assert [o.numero for o in todas] == ["29094", "29095", "29080"] and todas[1].status == "venda"
 
 
-def test_vendas_resumo_do_dia():
+def test_dispositivos_ignora_senha_e_inativos():
     from cli_anything.simpllis.core import movimentos
 
+    data = {"itens": json.dumps({"1114": {"nome_tipo": "dispositivo",
+                                          "atributos": {"1": "Nome modelo", "3": "IMEI/SN", "8": "senha"},
+                                          "itens": {"1": {"1": "iPhone 8", "3": "x", "8": "0", "ativo": 1},
+                                                    "3": {"1": "iPhone 15", "8": "9", "ativo": 0}}}})}
+    devs = movimentos.parse_dispositivos(data)
+    assert devs == [{"tipo": "dispositivo", "Nome modelo": "iPhone 8", "IMEI/SN": "x"}]
+    assert movimentos.parse_dispositivos({}) == [] and movimentos.parse_dispositivos("x") == []
+    assert movimentos.parse_telefone([{"celulares": None, "whatsapp": "6799"}]) == "6799"
+
+
+def test_vendas_resumo_separa_assistencia():
     hoje = datetime.now(DEFAULT_TZ).strftime("%Y-%m-%d")
-    pages = {"": ([_mov(1, status=1, valor="100.00", venda=f"{hoje} 10:00:00"),
-                   _mov(2, status=1, valor="50.00", venda=f"{hoje} 11:00:00", ativo=0),
-                   _mov(3, status=1, valor="200.00", venda=f"{hoje} 12:00:00"),
-                   _mov(4, status=1, valor="999.00", venda="2020-01-01 12:00:00")], None)}
+    pages = {"": ([_mov_p(1, status=1, valor="100.00", venda=f"{hoje} 10:00:00"),
+                   _mov_p(2, status=1, valor="50.00", venda=f"{hoje} 11:00:00", ativo=0),
+                   _mov_p(3, status=1, valor="300.00", venda=f"{hoje} 12:00:00"),
+                   _mov_p(4, status=1, valor="999.00", venda="2020-01-01 12:00:00")], None)}
+    detalhes = {30000001: _detalhe_html([_item("cabo", tipo=0, valor="100")]),
+                30000003: _detalhe_html([_item("tela", valor="260"), _item("película", tipo=0, valor="40")])}
     seen = []
-    r = vendas.resumo_dia(_client(_lista_handler(pages, seen)))
-    assert r["total"] == 300.0 and r["quantidade"] == 2 and r["ignoradas"] == 1
-    assert seen[0]["tipo"] == movimentos.TIPOS["vendas"]
+    r = vendas.resumo_dia(_client(_simpllis(pages, detalhes, seen)))
+    assert r["total"] == 400.0 and r["quantidade"] == 2 and r["ignoradas"] == 1
+    assert r["assistencia"]["total"] == 300.0 and r["assistencia"]["valor_servicos"] == 260.0
+    assert r["assistencia"]["quantidade"] == 1 and r["assistencia"]["os"][0]["numero"] == "3"
+    assert seen[0]["tipo"] == "1"
     assert seen[0]["dataInicial"] == seen[0]["dataFinal"] == datetime.now(DEFAULT_TZ).strftime("%d/%m/%Y")
 
 
+def test_os_show_busca_por_numero():
+    pages = {"": ([_mov_p(18376, status=1), _mov_p(29093, valor="240.00")], None)}
+    detalhes = {30029093: _detalhe_html([_item("troca de bateria", valor="240")], entrega="2026-12-18 17:00:00",
+                                        aparelho={"Nome modelo": "iPhone 11", "Cor": "preto"})}
+    seen = []
+    os_ = ordens.obter(_client(_simpllis(pages, detalhes, seen)), "#29093")
+    assert seen[0]["palavra"] == "29093"
+    assert os_.numero == "29093" and os_.servicos == ["troca de bateria"] and os_.aparelho == "iPhone 11 preto"
+    assert os_.prazo.hour == 17 and os_.assistencia is True
+
+
 DETALHE_HTML = """<script> window.idMovimento = '30791047';
-  adicionaItemCarrinho({"id_movimento_item":1,"nome":"troca de bateria","valor":"240.0000000000",
+  adicionaItemCarrinho({"id_movimento_item":1,"nome":"troca de bateria","valor":"240.0000000000","tipo":1,
     "nome_item_grupo":"Servi\u00e7o de assist\u00eancia","vendedor_dados":"{}"});
-  adicionaItemCarrinho({"id_movimento_item":2,"nome":"pel\u00edcula","nome_item_grupo":"Acess\u00f3rios"});
+  adicionaItemCarrinho({"id_movimento_item":2,"nome":"pel\u00edcula","tipo":0,"nome_item_grupo":"Acess\u00f3rios"});
 </script>
 <input type="hidden" id="observacaoMovimento" name="observacao_movimento"
        value="bateria estufada &amp; delay">
 <input type="hidden" id="dataEntregaMovimento" name="data_entrega_movimento" value="2026-12-18 17:00:00">
 <input type="hidden" id="ordemServicoPessoaItem" name="ordem_servico_pessoa_item"
-       value="{&quot;Nome modelo&quot;:&quot;iPhone 11&quot;,&quot;Cor&quot;:&quot;preto&quot;}">
+       value="{&quot;Nome modelo&quot;:&quot;iPhone 11&quot;,&quot;Cor&quot;:&quot;preto&quot;,&quot;senha&quot;:&quot;1&quot;}">
 """
 
 
@@ -268,25 +340,10 @@ def test_parse_detalhe_itens_e_aparelho():
     det = movimentos.parse_detalhe(DETALHE_HTML)
     assert [i["nome"] for i in det["itens"]] == ["troca de bateria", "película"]
     assert det["observacao"] == "bateria estufada & delay" and det["data_entrega"] == "2026-12-18 17:00:00"
+    assert det["aparelho"] == {"Nome modelo": "iPhone 11", "Cor": "preto"}
     assert movimentos.nome_aparelho(det["aparelho"]) == "iPhone 11 preto"
-    assert movimentos.tem_servico_assistencia(det["itens"])
+    assert movimentos.tem_servico(det["itens"]) and movimentos.valor_servicos(det["itens"]) == 240.0
     assert movimentos.parse_detalhe("")["itens"] == []
-
-
-def test_os_show_busca_por_numero_e_detalha():
-    def handler(req):
-        if req.url.path == "/v2/movimento/lista":
-            assert json.loads(req.content)["palavra"] == "29093"
-            return httpx.Response(200, json={"data": {"data": [_mov(18376, status=1), _mov(29093)]},
-                                             "hasMorePages": False})
-        assert req.url.path == "/v1/movimento/operacoesComMercadoriasDetalhe"
-        assert json.loads(req.content) == {"tipo": "venda", "id": 30029093}
-        return httpx.Response(200, text=DETALHE_HTML, headers={"content-type": "text/html"})
-
-    os_ = ordens.obter(_client(handler), "#29093")
-    assert os_.numero == "29093" and os_.servicos == ["troca de bateria", "película"]
-    assert os_.aparelho == "iPhone 11 preto" and os_.assistencia is True
-    assert os_.prazo.hour == 17
 
 
 def test_imported_session_does_not_try_browser_login():

@@ -31,12 +31,13 @@ See `SIMPLLIS.md` for the architecture and the endpoint map.
 | O quê | Chamada interna | Observação |
 |---|---|---|
 | Lista de movimentos | `POST /v2/movimento/lista` | datas `dd/mm/aaaa`, 20 por página, cursor em `data.next_page_url` |
-| Detalhe de uma OS | `POST /v1/movimento/operacoesComMercadoriasDetalhe` `{"tipo":"venda","id":<id_movimento>}` | devolve a tela (HTML); cada serviço vem em `adicionaItemCarrinho({...})` |
-| Quadro do Simpllis | `GET /v2/pipeline/board` | colunas e cartões do pipeline deles |
+| Itens de um movimento | `POST /v1/movimento/operacoesComMercadoriasDetalhe` `{"tipo":"venda","id":<id_movimento>}` | devolve a tela (HTML); cada item vem em `adicionaItemCarrinho({...})` |
+| Aparelhos do cliente | `POST /v1/pessoa/buscarItensPessoa` `{"id_pessoa":N}` | cadastro "dispositivo" (modelo, IMEI, cor, avarias…) |
+| Telefone do cliente | `POST /v1/pessoa/buscaPessoaDados` `{"id_pessoa":N}` | `celulares` é uma lista JSON |
 
-- **OS = movimento.** A loja abre a OS como **orçamento** (`status` 0, serviço "avaliação e orçamento" a R$ 0,00, defeito em `observacao`). Quando o cliente paga, o mesmo número vira **venda** (`status` 1, `data_hora_venda` = hora do pagamento).
-- O número que as pessoas usam é `codigo_movimento`; `data_hora_cadastro` é a entrada.
-- Orçamento com R$ 0,00 = ainda sem orçamento; com valor = orçamento feito.
-- Orçamentos que mantêm o texto padrão "Valor do aparelho a vista" são de venda de aparelho, não de assistência.
-- O Simpllis não registra técnico nem prazo nessas OS: isso vem da Bancada do Preço Certo.
-- **Sessão:** o login tem reCAPTCHA. Basta o cookie `_bsid` de um navegador logado (`auth import-cookies`); o token `auth_bearer_token` vale 24 h.
+- **Regra da loja:** todo orçamento ou venda com pelo menos um item de **serviço** (`tipo` 1; produto é `tipo` 0) é uma OS.
+- A OS é aberta como **orçamento** (`status` 0) e vira **venda** (`status` 1) quando o cliente paga e retira. O número é `codigo_movimento`; `data_hora_cadastro` é a entrada e `data_hora_venda` (na venda) é a retirada.
+- Orçamento a R$ 0,00 = ainda sem orçamento; com valor = orçado.
+- O Simpllis não registra técnico nem prazo dessas OS: isso vem da Bancada do Preço Certo. O pipeline do Simpllis não é usado.
+- Senhas de aparelho do cadastro do cliente são descartadas na leitura.
+- **Sessão:** o login tem reCAPTCHA. Basta o cookie `_bsid` de um navegador logado (`auth import-cookies`).

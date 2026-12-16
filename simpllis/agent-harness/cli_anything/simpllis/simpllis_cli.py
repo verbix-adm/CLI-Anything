@@ -233,18 +233,18 @@ def os_group() -> None:
 
 @os_group.command("list")
 @click.option("--abertas", is_flag=True, help="Só OS em aberto (orçamentos de assistência).")
-@click.option("--dias", default=60, show_default=True, help="Janela de busca, em dias.")
+@click.option("--dias", default=30, show_default=True, help="Janela de busca, em dias.")
 @click.option("--limit", "limite", type=int, default=None)
-@click.option("--detalhar", is_flag=True, help="Abre cada OS para trazer aparelho e serviços (mais lento).")
 @click.option("--raw", "include_raw", is_flag=True, help="Inclui o registro bruto do Simpllis.")
-def os_list(abertas: bool, dias: int, limite: int | None, detalhar: bool, include_raw: bool) -> None:
-    """Lista OS (no Simpllis: orçamento = OS aberta, venda = OS paga/entregue)."""
+def os_list(abertas: bool, dias: int, limite: int | None, include_raw: bool) -> None:
+    """Lista OS: orçamentos e vendas com serviço (orçamento = aberta, venda = paga e entregue)."""
     try:
-        items = ordens.listar(_client(), abertas=abertas, dias=dias, limite=limite, detalhar=detalhar)
+        items = ordens.listar(_client(), abertas=abertas, dias=dias, limite=limite)
     except (SimpllisError, AuthRequired) as exc:
         _fail(str(exc))
     data = [o.to_dict(include_raw) for o in items]
-    lines = [f"{o.numero:>7}  {o.status[:10]:<10} R$ {o.valor or 0:>8.2f}  {o.cliente[:26]:<26} {o.defeito[:40]}"
+    lines = [f"{o.numero:>7}  {o.status[:10]:<10} R$ {o.valor or 0:>8.2f}  {o.aparelho[:20]:<20} "
+             f"{o.cliente[:24]:<24} {', '.join(o.servicos)[:40]}"
              .replace("\n", " ").replace("\r", " ") for o in items]
     _out(data, "\n".join(lines) or "(nenhuma OS)")
 
@@ -264,20 +264,6 @@ def os_show(numero: str, include_raw: bool) -> None:
     _out(data, "\n".join(f"  {k}: {v}" for k, v in data.items()))
 
 
-@cli.command("pipeline")
-def pipeline_board() -> None:
-    """Quadro (pipeline) do próprio Simpllis: colunas e cartões."""
-    from .core import movimentos
-
-    try:
-        data = movimentos.board(_client())
-    except (SimpllisError, AuthRequired) as exc:
-        _fail(str(exc))
-    cols = [{"id": st.get("id_status"), "nome": st.get("nome"), "total": st.get("total_count"),
-             "os": [c.get("codigo_movimento") for c in st.get("cards") or []]} for st in data.get("statuses") or []]
-    _out(cols, "\n".join(f"  {c['nome']}: {c['total']}  {c['os']}" for c in cols))
-
-
 # ── vendas ────────────────────────────────────────────────────────────
 @cli.group("vendas")
 def vendas_group() -> None:
@@ -292,8 +278,12 @@ def vendas_resumo(dia: datetime | None) -> None:
         data = vendas.resumo_dia(_client(), d)
     except (SimpllisError, AuthRequired) as exc:
         _fail(str(exc))
-    _out(data, f"{data['dia']}: R$ {data['total']:.2f} em {data['quantidade']} vendas "
-               f"(ticket médio R$ {data['ticket_medio']:.2f})")
+    human = (f"{data['dia']}: R$ {data['total']:.2f} em {data['quantidade']} vendas "
+             f"(ticket médio R$ {data['ticket_medio']:.2f})")
+    if "assistencia" in data:
+        a = data["assistencia"]
+        human += f"\n  assistência paga hoje: R$ {a['total']:.2f} em {a['quantidade']} OS"
+    _out(data, human)
 
 
 # ── REPL ──────────────────────────────────────────────────────────────
@@ -310,7 +300,6 @@ def repl() -> None:
         "discover [--path P]": "grava as chamadas da API interna",
         "auth import-cookies": "usa a sessão de um navegador logado",
         "os list [--abertas] [--dias N] | os show N": "ordens de serviço",
-        "pipeline": "quadro do Simpllis",
         "vendas resumo [--dia AAAA-MM-DD]": "total vendido",
         "raw GET /caminho": "chamada direta",
         "endpoints show|set": "mapa de endpoints",

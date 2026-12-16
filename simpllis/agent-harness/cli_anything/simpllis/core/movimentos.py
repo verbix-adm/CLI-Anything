@@ -9,12 +9,13 @@ Mapped from the Simpllis web app (Dec/2026):
 * ``POST /v1/movimento/operacoesComMercadoriasDetalhe`` with
   ``{"tipo": "venda", "id": <id_movimento>}`` returns the edit screen (HTML);
   each line item is embedded as ``adicionaItemCarrinho({...json...})``.
-* ``GET /v2/pipeline/board`` returns Simpllis' own kanban (cards per column).
+* ``POST /v1/pessoa/buscarItensPessoa`` ``{"id_pessoa": N}`` returns the
+  devices registered on the customer (type "dispositivo": model, IMEI, colour…).
 
-At APPLE CELL DOURADOS a service order (OS) is opened as a *quote*
-(``status`` 0, item "avaliação e orçamento" at R$ 0,00, defect in
-``observacao``) and becomes a *sale* (``status`` 1) when the customer pays.
-The OS number shown to people is ``codigo_movimento``.
+At APPLE CELL DOURADOS every quote or sale that has a *service* line item
+(``tipo`` 1; products are ``tipo`` 0) is a service order (OS). It is opened as
+a quote (``status`` 0) and becomes a sale (``status`` 1) when the customer
+pays and takes the phone. The OS number people use is ``codigo_movimento``.
 """
 
 from __future__ import annotations
@@ -29,17 +30,14 @@ from ..utils.simpllis_backend import SimpllisClient
 
 LISTA_PATH = "/v2/movimento/lista"
 DETALHE_PATH = "/v1/movimento/operacoesComMercadoriasDetalhe"
-BOARD_PATH = "/v2/pipeline/board"
+ITENS_PESSOA_PATH = "/v1/pessoa/buscarItensPessoa"
+PESSOA_PATH = "/v1/pessoa/buscaPessoaDados"
 
 TIPOS = {"tudo": "", "vendas": "1", "orcamentos": "-1", "consignados": "3",
          "ecommerce": "2", "estornos": "-2", "bloqueadas": "99"}
 STATUS_NOME = {0: "orcamento", 1: "venda", 2: "ecommerce", 3: "consignado", -2: "estorno", 5: "devolucao",
                99: "bloqueada"}
 
-# Default text Simpllis pre-fills in every movimento (company setting); quotes that keep it
-# are phone-sale quotes, not repairs.
-TEMPLATE_VENDA_APARELHO = "Valor do aparelho a vista"
-GRUPO_ASSISTENCIA = "Serviço de assistência"
 
 _ITEM_RE = re.compile(r'adicionaItemCarrinho\((\{"id_movimento_item")')
 _HIDDEN_RE = re.compile(r'<input[^>]*\bid="(?P<id>[^"]+)"[^>]*\bvalue="(?P<v>[^"]*)"', re.S)
@@ -93,6 +91,8 @@ def parse_detalhe(page: str) -> dict[str, Any]:
                 aparelho = json.loads(aparelho)
         except ValueError:
             aparelho = {}
+    if isinstance(aparelho, dict):
+        aparelho = {k: v for k, v in aparelho.items() if not _sensivel(str(k))}
     return {
         "itens": itens,
         "observacao": hidden.get("observacaoMovimento", ""),
@@ -107,9 +107,69 @@ def detalhe(client: SimpllisClient, id_movimento: int | str) -> dict[str, Any]:
     return parse_detalhe(page if isinstance(page, str) else "")
 
 
-def board(client: SimpllisClient) -> dict[str, Any]:
-    data = client.request("GET", BOARD_PATH)
-    return data if isinstance(data, dict) else {}
+def dispositivos_cliente(client: SimpllisClient, id_pessoa: int | str) -> list[dict[str, str]]:
+    """Devices registered on the customer, newest first. Passcodes are dropped."""
+    data = client.request("POST", ITENS_PESSOA_PATH, json_body={"id_pessoa": int(id_pessoa)})
+    return parse_dispositivos(data)
+
+
+def parse_dispositivos(data: Any) -> list[dict[str, str]]:
+    tipos = data.get("itens") if isinstance(data, dict) else None
+    if isinstance(tipos, str):
+        try:
+            tipos = json.loads(tipos)
+        except ValueError:
+            tipos = None
+    out: list[tuple[int, dict[str, str]]] = []
+    for tipo in (tipos or {}).values() if isinstance(tipos, dict) else []:
+        if not isinstance(tipo, dict):
+            continue
+        nomes = tipo.get("atributos") or {}
+        for item_id, item in (tipo.get("itens") or {}).items():
+            if not isinstance(item, dict) or str(item.get("ativo", 1)) == "0":
+                continue
+            dev = {"tipo": str(tipo.get("nome_tipo") or "")}
+            for attr_id, valor in item.items():
+                nome = str(nomes.get(attr_id) or "")
+                if nome and not _sensivel(nome):
+                    dev[nome] = str(valor or "").strip()
+            try:
+                ordem = int(item_id)
+            except ValueError:
+                ordem = 0
+            out.append((ordem, dev))
+    return [d for _, d in sorted(out, key=lambda x: x[0], reverse=True)]
+
+
+def telefone_cliente(client: SimpllisClient, id_pessoa: int | str) -> str:
+    """Customer phone from the customer record (``celulares`` is a JSON list)."""
+    data = client.request("POST", PESSOA_PATH, json_body={"id_pessoa": int(id_pessoa), "id": int(id_pessoa)})
+    return parse_telefone(data)
+
+
+def parse_telefone(data: Any) -> str:
+    rec = data[0] if isinstance(data, list) and data else data
+    if not isinstance(rec, dict):
+        return ""
+    cels = rec.get("celulares")
+    if isinstance(cels, str):
+        try:
+            cels = json.loads(cels)
+        except ValueError:
+            cels = [{"number": cels}]
+    for c in cels or []:
+        num = c.get("number") if isinstance(c, dict) else c
+        if num and str(num).strip():
+            return str(num).strip()
+    for key in ("whatsapp", "celular", "telefone"):
+        if rec.get(key):
+            return str(rec[key]).strip()
+    return ""
+
+
+def _sensivel(nome: str) -> bool:
+    n = nome.strip().lower()
+    return n in ("senha", "password", "pin", "codigo de desbloqueio", "código de desbloqueio") or "senha" in n
 
 
 # ── classification ────────────────────────────────────────────────────
@@ -124,19 +184,27 @@ def ativo(record: dict[str, Any]) -> bool:
     return str(record.get("ativo", 1)) not in ("0", "false", "False")
 
 
-def e_venda_de_aparelho(record: dict[str, Any]) -> bool:
-    return (record.get("observacao") or "").lstrip().startswith(TEMPLATE_VENDA_APARELHO)
+def e_servico(item: dict[str, Any]) -> bool:
+    """Simpllis line items: ``tipo`` 1 = service, 0 = product."""
+    return str(item.get("tipo")) == "1"
 
 
-def e_os_aberta(record: dict[str, Any]) -> bool:
-    """Active quote that is not a phone-sale quote → open service order."""
-    return ativo(record) and status_nome(record) == "orcamento" and not e_venda_de_aparelho(record)
+def tem_servico(itens: Iterable[dict[str, Any]]) -> bool:
+    return any(e_servico(it) for it in itens)
 
 
-def tem_servico_assistencia(itens: Iterable[dict[str, Any]]) -> bool:
-    return any((it.get("nome_item_grupo") or "").strip().lower() == GRUPO_ASSISTENCIA.lower() for it in itens)
+def valor_servicos(itens: Iterable[dict[str, Any]]) -> float:
+    total = 0.0
+    for it in itens:
+        if e_servico(it):
+            try:
+                total += float(it.get("valor_final") or it.get("valor") or 0)
+            except (TypeError, ValueError):
+                pass
+    return round(total, 2)
 
 
 def nome_aparelho(aparelho: dict[str, Any]) -> str:
     parts = [str(aparelho.get(k) or "").strip() for k in ("Nome modelo", "Cor")]
+    parts = [p for p in parts if p.lower() not in ("desligado", "n tem", "nao tem", "não tem")]
     return " ".join(p for p in parts if p and p not in ("-", "--", "---"))

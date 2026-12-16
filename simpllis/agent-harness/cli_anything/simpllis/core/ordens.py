@@ -1,7 +1,13 @@
 """Service orders (ordens de serviço) — read operations.
 
-In Simpllis an OS is a *movimento*: opened as a quote (status 0) and turned
-into a sale (status 1) when the customer pays. See ``core/movimentos.py``.
+Rule from the store: every Simpllis quote or sale with at least one *service*
+line item is an OS. Quotes (status 0) are open OS; when the customer pays and
+takes the phone the same number becomes a sale (status 1). See
+``core/movimentos.py``.
+
+Listing needs one detail request per movimento (~0.5 s). Pass a ``cache`` dict
+that lives between calls (the bridge keeps one) so each movimento is opened
+again only when Simpllis reports a change.
 """
 
 from __future__ import annotations
@@ -11,57 +17,103 @@ from typing import Any
 
 from ..utils.simpllis_backend import SimpllisClient
 from . import movimentos as mov
-from .models import DEFAULT_TZ, OrdemServico, normalize_ordem
+from .models import DEFAULT_TZ, OrdemServico, normalize_ordem, parse_datetime
 
 
 def _hoje() -> date:
     return datetime.now(DEFAULT_TZ).date()
 
 
-def normalizar(client: SimpllisClient, record: dict[str, Any]) -> OrdemServico:
+def _cache(cache: dict[str, Any] | None) -> dict[str, Any]:
+    cache = cache if cache is not None else {}
+    cache.setdefault("mov", {})
+    cache.setdefault("pessoa", {})
+    cache.setdefault("fone", {})
+    return cache
+
+
+def detalhe_cacheado(client: SimpllisClient, record: dict[str, Any], cache: dict[str, Any] | None) -> dict[str, Any]:
+    cache = _cache(cache)
+    key = str(record.get("id_movimento"))
+    versao = "|".join(str(record.get(k)) for k in ("data_hora_registro", "status", "valor", "ativo"))
+    hit = cache["mov"].get(key)
+    if hit and hit.get("versao") == versao:
+        return hit["detalhe"]
+    det = mov.detalhe(client, key)
+    cache["mov"][key] = {"versao": versao, "detalhe": det}
+    return det
+
+
+def _aparelho(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
+              cache: dict[str, Any] | None) -> str:
+    nome = mov.nome_aparelho(det.get("aparelho") or {})
+    if nome or not record.get("id_pessoa"):
+        return nome
+    cache = _cache(cache)
+    pid = str(record["id_pessoa"])
+    if pid not in cache["pessoa"]:
+        try:
+            cache["pessoa"][pid] = mov.dispositivos_cliente(client, pid)
+        except Exception:  # noqa: BLE001 - device is a nice-to-have
+            cache["pessoa"][pid] = []
+    devs = cache["pessoa"][pid]
+    return mov.nome_aparelho(devs[0]) if devs else ""
+
+
+def _telefone(client: SimpllisClient, record: dict[str, Any], cache: dict[str, Any] | None) -> str:
+    if not record.get("id_pessoa"):
+        return ""
+    cache = _cache(cache)
+    pid = str(record["id_pessoa"])
+    if pid not in cache["fone"]:
+        try:
+            cache["fone"][pid] = mov.telefone_cliente(client, pid)
+        except Exception:  # noqa: BLE001 - phone is a nice-to-have
+            cache["fone"][pid] = ""
+    return cache["fone"][pid]
+
+
+def montar(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
+           cache: dict[str, Any] | None = None) -> OrdemServico:
     fields = client.endpoints["fields"]["ordem"]
     os_ = normalize_ordem(record, fields, client.endpoints.get("ordem_link"), client.base_url)
     os_.status = mov.status_nome(record)
-    if mov.e_venda_de_aparelho(record):
-        os_.defeito = ""
     if os_.status != "venda":
         os_.concluida_em = None
-    return os_
-
-
-def completar(client: SimpllisClient, os_: OrdemServico) -> OrdemServico:
-    """Fetch the edit screen once to fill device and service lines."""
-    det = mov.detalhe(client, os_.id)
-    os_.servicos = [str(it.get("nome") or "").strip() for it in det["itens"] if it.get("nome")]
-    os_.aparelho = mov.nome_aparelho(det["aparelho"]) or os_.aparelho
-    os_.assistencia = mov.tem_servico_assistencia(det["itens"])
+    itens = det.get("itens") or []
+    os_.servicos = [str(it.get("nome") or "").strip() for it in itens if it.get("nome")]
+    os_.valor_servicos = mov.valor_servicos(itens)
+    os_.assistencia = mov.tem_servico(itens)
+    os_.aparelho = _aparelho(client, record, det, cache)
+    os_.telefone = os_.telefone or _telefone(client, record, cache)
     if det.get("data_entrega"):
-        from .models import parse_datetime
         os_.prazo = parse_datetime(det["data_entrega"]) or os_.prazo
     return os_
 
 
-def listar(client: SimpllisClient, abertas: bool = False, dias: int = 60, limite: int | None = None,
-           detalhar: bool = False) -> list[OrdemServico]:
-    """OS from the last ``dias`` days. ``abertas`` keeps only quotes that are repairs."""
+def listar(client: SimpllisClient, abertas: bool = False, dias: int = 30, limite: int | None = None,
+           cache: dict[str, Any] | None = None) -> list[OrdemServico]:
+    """OS from the last ``dias`` days (newest first). ``abertas``: only unpaid quotes."""
     hoje = _hoje()
     records = mov.listar(client, hoje - timedelta(days=dias), hoje, tipo="orcamentos" if abertas else "tudo")
-    if abertas:
-        records = [r for r in records if mov.e_os_aberta(r)]
-    else:
-        records = [r for r in records if mov.ativo(r) and not mov.e_venda_de_aparelho(r)]
-    if limite:
-        records = records[:limite]
-    ordens = [normalizar(client, r) for r in records]
-    if detalhar:
-        ordens = [completar(client, o) for o in ordens]
+    ordens: list[OrdemServico] = []
+    for r in records:
+        if not mov.ativo(r) or mov.status_nome(r) not in ("orcamento", "venda"):
+            continue
+        if abertas and mov.status_nome(r) != "orcamento":
+            continue
+        det = detalhe_cacheado(client, r, cache)
+        if not mov.tem_servico(det.get("itens") or []):
+            continue
+        ordens.append(montar(client, r, det, cache))
+        if limite and len(ordens) >= limite:
+            break
     return ordens
 
 
-def obter(client: SimpllisClient, numero: str, detalhar: bool = True) -> OrdemServico | None:
+def obter(client: SimpllisClient, numero: str, cache: dict[str, Any] | None = None) -> OrdemServico | None:
     numero = str(numero).strip().lstrip("#")
     for r in mov.listar(client, date(2000, 1, 1), _hoje(), palavra=numero, limite=60):
         if str(r.get("codigo_movimento")) == numero:
-            os_ = normalizar(client, r)
-            return completar(client, os_) if detalhar else os_
+            return montar(client, r, detalhe_cacheado(client, r, cache), cache)
     return None
