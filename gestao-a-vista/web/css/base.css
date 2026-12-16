@@ -1,0 +1,55 @@
+/* Gestão à Vista — tema escuro compartilhado */
+:root {
+  color-scheme: dark;
+  --bg: #0b0c0e;
+  --surface: #16181c;
+  --surface-2: #1d2026;
+  --surface-3: #262a31;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+  --ink: #efefef;
+  --ink-2: #a3a6ab;
+  --ink-3: #6e7279;
+
+  --accent: #338ced;
+  --accent-track: rgba(51, 140, 237, 0.18);
+  --good: #0aac23;
+  --good-ink: #53c556;
+  --warning: #fbb315;
+  --serious: #f18a59;
+  --critical: #dc3c3d;
+  --critical-ink: #f07071;
+  --violet: #9887ef;
+
+  --radius: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font); }
+body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--accent); }
+
+.tab { font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-2); }
+.faint { color: var(--ink-3); }
+
+/* Pílulas de status: sempre ícone + texto, nunca só cor */
+.pill {
+  display: inline-flex; align-items: center; gap: 0.4em;
+  padding: 0.15em 0.6em; border-radius: 999px; font-weight: 600; white-space: nowrap;
+  background: var(--surface-3); color: var(--ink);
+}
+.pill::before { content: ""; width: 0.55em; height: 0.55em; border-radius: 50%; background: currentColor; }
+.pill.critical::before { background: var(--critical); }
+.pill.warning::before { background: var(--warning); }
+.pill.serious::before { background: var(--serious); }
+.pill.good::before { background: var(--good); }
+.pill.accent::before { background: var(--accent); }
+.pill.idle::before { background: var(--ink-3); }
+
+.demo-badge {
+  display: inline-block; padding: 0.15em 0.6em; border-radius: 6px; font-weight: 700; letter-spacing: 0.06em;
+  background: rgba(251, 179, 21, 0.14); color: var(--warning); font-size: 0.8em; text-transform: uppercase;
+}

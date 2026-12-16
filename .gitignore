@@ -345,3 +345,10 @@ assets/gen_typing_gif.py
 !/jumpserver/
 !/jumpserver/agent-harness/
 !/cli_anything/jumpserver/
+
+# Simpllis harness + Gestão à Vista (painel da assistência)
+!/simpllis/
+/simpllis/*
+/simpllis/.*
+!/simpllis/agent-harness/
+!/gestao-a-vista/

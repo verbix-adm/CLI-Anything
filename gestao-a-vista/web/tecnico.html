@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0c0e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Bancada — Gestão à Vista</title>
+  <link rel="icon" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/tecnico.css">
+</head>
+<body>
+  <!-- Escolha do técnico (uma vez por aparelho) -->
+  <section id="quem" class="quem" hidden>
+    <h1>Quem é você?</h1>
+    <p class="muted">Escolha uma vez — este aparelho vai lembrar.</p>
+    <div id="lista-tecnicos" class="lista-tecnicos"></div>
+  </section>
+
+  <div id="app" hidden>
+    <header class="barra">
+      <button class="eu" id="eu" title="Trocar de técnico"><span id="eu-nome">—</span> <span class="faint">▾</span></button>
+      <nav class="abas" role="tablist">
+        <button role="tab" data-aba="registrar" class="on">Registrar</button>
+        <button role="tab" data-aba="fila">Fila <span class="badge" id="badge-fila"></span></button>
+        <button role="tab" data-aba="cliente">Cliente <span class="badge" id="badge-cliente"></span></button>
+      </nav>
+    </header>
+
+    <!-- REGISTRAR -->
+    <main id="aba-registrar" class="aba">
+      <section id="atual" class="atual" hidden>
+        <div class="atual-info">
+          <div class="rotulo">Você está na</div>
+          <div class="atual-os"><b id="atual-num"></b> <span id="atual-aparelho" class="muted"></span></div>
+        </div>
+        <div class="atual-timer tab" id="atual-timer">0:00</div>
+        <div class="atual-botoes">
+          <button class="btn pausar" data-acao-atual="pausar">Pausar</button>
+          <button class="btn finalizar" data-acao-atual="finalizar">✓ Terminei</button>
+        </div>
+      </section>
+
+      <form id="form" class="form" autocomplete="off">
+        <label for="numero" class="rotulo">Número da OS</label>
+        <input id="numero" name="numero" class="numero tab" inputmode="numeric" enterkeyhint="go"
+               placeholder="ex.: 5121" maxlength="12" autocomplete="off">
+        <div id="previa" class="previa" hidden></div>
+        <div class="botoes" id="botoes">
+          <button type="submit" class="btn iniciar grande" id="btn-iniciar" disabled>▶ Começar</button>
+          <div class="linha-botoes">
+            <button type="button" class="btn pausar" id="btn-pausar" hidden>Pausar</button>
+            <button type="button" class="btn finalizar" id="btn-finalizar" hidden>✓ Terminei</button>
+          </div>
+        </div>
+      </form>
+
+      <div id="ultimo" class="ultimo" hidden></div>
+    </main>
+
+    <!-- FILA -->
+    <main id="aba-fila" class="aba" hidden>
+      <div class="filtro">
+        <button data-filtro="minhas" class="on">Minhas</button>
+        <button data-filtro="todas">Todas</button>
+      </div>
+      <div id="fila"></div>
+    </main>
+
+    <!-- CLIENTE (balcão) -->
+    <main id="aba-cliente" class="aba" hidden>
+      <p class="muted dica">Quando falar com o cliente, toque em <b>Feito</b> para tirar da TV.</p>
+      <div id="cliente"></div>
+    </main>
+  </div>
+
+  <!-- Motivo da pausa -->
+  <div id="folha" class="folha" hidden>
+    <div class="folha-caixa">
+      <div class="folha-titulo">Por que vai pausar a <b id="folha-os"></b>?</div>
+      <div class="motivos" id="motivos"></div>
+      <button class="btn secundario" id="folha-cancelar">Cancelar</button>
+    </div>
+  </div>
+
+  <div id="aviso" class="aviso" hidden></div>
+
+  <script src="/static/js/comum.js"></script>
+  <script src="/static/js/tecnico.js"></script>
+</body>
+</html>

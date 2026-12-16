@@ -1,0 +1,9 @@
+# dados locais e segredos — nunca vão para o git
+.env
+config.json
+dados/
+*.db
+*.db-*
+__pycache__/
+.pytest_cache/
+.venv/

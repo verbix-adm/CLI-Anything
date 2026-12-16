@@ -1,0 +1,41 @@
+{
+  "loja": "Apple Cell Dourados",
+  "fonte": "demo",
+  "fuso": "America/Campo_Grande",
+  "porta": 8080,
+  "intervalo_sync_segundos": 60,
+
+  "tecnicos": ["Lucas", "Rafael", "Bruno"],
+
+  "expediente": {
+    "seg": ["08:00", "18:00"],
+    "ter": ["08:00", "18:00"],
+    "qua": ["08:00", "18:00"],
+    "qui": ["08:00", "18:00"],
+    "sex": ["08:00", "18:00"],
+    "sab": ["08:00", "12:00"],
+    "dom": null
+  },
+  "pausar_tudo_no_fechamento": true,
+
+  "metas": {
+    "vendas_dia": 6000,
+    "vendas_por_dia": { "sab": 3000, "dom": 0 },
+    "os_finalizadas_dia": 12
+  },
+
+  "prazo_padrao_horas": 48,
+  "cobrar_aprovacao_apos_horas": 24,
+  "desfazer_ate_minutos": 10,
+
+  "status": {
+    "encerrada": ["entregue", "cancelad", "faturad", "devolvid", "retirad", "finalizada e entregue"],
+    "aguardando_retirada": ["aguardando retirada", "cliente avisado", "avisado"],
+    "pronta": ["pronta", "pronto", "concluid", "finalizad", "reparad", "consertad"],
+    "aguardando_aprovacao": ["aguardando aprovacao", "aguardando autorizacao", "orcamento enviado", "aguardando cliente", "aguardando resposta"],
+    "orcamento": ["orcamento", "orcar", "diagnostico concluido"],
+    "aguardando_peca": ["aguardando peca", "aguardando pecas", "pedido de peca", "peca"],
+    "andamento": ["em andamento", "em execucao", "em reparo", "em manutencao", "em analise", "em servico", "andamento"],
+    "aberta": ["aberta", "aberto", "em aberto", "pendente", "nova", "novo", "entrada", "aguardando"]
+  }
+}

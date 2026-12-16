@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestão à Vista — TV</title>
+  <link rel="icon" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/tv.css">
+</head>
+<body class="tv">
+  <main class="tv-root">
+    <header class="topo">
+      <div class="marca">
+        <div class="loja" id="loja">Gestão à Vista</div>
+        <div class="sub">Gestão à vista · assistência técnica <span id="demo" class="demo-badge" hidden>Demonstração</span></div>
+      </div>
+      <div class="data" id="data"></div>
+      <div class="relogio-bloco">
+        <div class="relogio tab" id="relogio">--:--</div>
+        <div class="sync" id="sync"><span class="pill idle">Conectando…</span></div>
+      </div>
+    </header>
+
+    <section class="kpis">
+      <article class="card meta" id="meta">
+        <div class="rotulo">Meta de vendas do dia</div>
+        <div class="hero">
+          <span class="valor" id="meta-valor">—</span>
+          <span class="de" id="meta-de"></span>
+          <span class="pct" id="meta-pct"></span>
+        </div>
+        <div class="meter" role="img" id="meta-meter" aria-label="Progresso da meta">
+          <div class="fill" id="meta-fill"></div>
+          <div class="tick" id="meta-tick"><span>ritmo</span></div>
+        </div>
+        <div class="meta-rodape"><span id="meta-ritmo"></span><span class="muted" id="meta-extra"></span></div>
+      </article>
+      <article class="card stat">
+        <div class="rotulo">Entraram hoje</div>
+        <div class="num" id="n-entraram">—</div>
+        <div class="sub">ordens de serviço abertas</div>
+      </article>
+      <article class="card stat">
+        <div class="rotulo">Prontas hoje</div>
+        <div class="num"><span id="n-finalizadas">—</span><span class="num-de" id="n-meta-os"></span></div>
+        <div class="mini-meter"><div class="fill" id="os-fill"></div></div>
+      </article>
+      <article class="card stat">
+        <div class="rotulo">Na bancada agora</div>
+        <div class="num" id="n-bancada">—</div>
+        <div class="sub" id="n-aberto"></div>
+      </article>
+      <article class="card stat">
+        <div class="rotulo">Aguardando peça</div>
+        <div class="num" id="n-peca">—</div>
+        <div class="sub" id="n-aguardando-cliente"></div>
+      </article>
+    </section>
+
+    <section class="listas">
+      <article class="card lista critical" id="lista-atrasadas">
+        <header><span class="ico" aria-hidden="true">!</span><h2>Atrasadas</h2><span class="contagem" id="c-atrasadas">0</span></header>
+        <ol class="linhas"></ol>
+        <footer class="paginas"></footer>
+      </article>
+      <article class="card lista warning" id="lista-sem-inicio">
+        <header><span class="ico" aria-hidden="true">◷</span><h2>Entrou e ninguém mexeu</h2><span class="contagem" id="c-sem-inicio">0</span></header>
+        <ol class="linhas"></ol>
+        <footer class="paginas"></footer>
+      </article>
+      <article class="card lista accent" id="lista-cliente">
+        <header><span class="ico" aria-hidden="true">✆</span><h2>Falar com o cliente</h2><span class="contagem" id="c-cliente">0</span></header>
+        <ol class="linhas"></ol>
+        <footer class="paginas"></footer>
+      </article>
+    </section>
+
+    <section class="bancada-bloco">
+      <div class="bancada-titulo">Na bancada</div>
+      <div class="bancada" id="bancada"></div>
+    </section>
+  </main>
+  <div class="offline" id="offline" hidden>Sem conexão com o servidor — tentando de novo…</div>
+
+  <script src="/static/js/comum.js"></script>
+  <script src="/static/js/tv.js"></script>
+</body>
+</html>

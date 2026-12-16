@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relatório — Gestão à Vista</title>
+  <link rel="icon" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <style>
+    body { font-size: 16px; }
+    .pagina { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+    h1 { margin: 0; font-size: 1.8rem; }
+    h2 { font-size: 1.15rem; margin: 34px 0 12px; }
+    .topo { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; justify-content: space-between; }
+    .periodo { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .periodo button, .periodo input, .periodo a { background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px;
+      padding: 9px 14px; font-weight: 600; cursor: pointer; text-decoration: none; color: var(--ink); }
+    .periodo button.on { background: var(--surface-3); border-color: var(--accent); }
+    .periodo input { color-scheme: dark; padding: 7px 10px; }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); border-radius: 14px; overflow: hidden; }
+    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    th { color: var(--ink-2); font-weight: 600; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; background: var(--surface-2); }
+    td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+    tr:last-child td { border-bottom: 0; }
+    .nome { font-weight: 700; }
+    .alerta { color: var(--serious); font-weight: 700; }
+    .vazio { color: var(--ink-3); padding: 14px; background: var(--surface); border-radius: 14px; }
+    .tabela { overflow-x: auto; border-radius: 14px; }
+    .legenda { color: var(--ink-3); font-size: 0.9rem; margin-top: 10px; line-height: 1.5; }
+    .voltar { color: var(--ink-2); text-decoration: none; font-size: 0.95rem; }
+  </style>
+</head>
+<body>
+  <div class="pagina">
+    <a class="voltar" href="/">← início</a>
+    <div class="topo">
+      <div><h1>Relatório da bancada</h1><div class="muted" id="sub"></div></div>
+      <div class="periodo">
+        <button data-p="hoje" class="on">Hoje</button>
+        <button data-p="ontem">Ontem</button>
+        <button data-p="7">7 dias</button>
+        <button data-p="30">30 dias</button>
+        <input type="date" id="de"> <span class="muted">até</span> <input type="date" id="ate">
+        <a id="csv" href="#">Baixar planilha (CSV)</a>
+      </div>
+    </div>
+
+    <h2>Por técnico</h2>
+    <div class="tabela"><table>
+      <thead><tr><th>Técnico</th><th class="n">Iniciadas</th><th class="n">Terminadas</th><th class="n">Pausas</th>
+        <th class="n">Largou p/ outra</th><th class="n">Tempo de bancada</th><th class="n">Média por OS terminada</th></tr></thead>
+      <tbody id="tecnicos"></tbody>
+    </table></div>
+    <div class="legenda"><b>Largou p/ outra</b> = começou uma OS e trocou para outra sem pausar ou terminar a primeira.
+      <b>Tempo de bancada</b> = soma do tempo entre “Começar” e “Pausar/Terminei”.</div>
+
+    <h2>OS paradas agora (começadas e não terminadas)</h2>
+    <div id="paradas"></div>
+
+    <h2>Histórico de registros</h2>
+    <div id="eventos"></div>
+  </div>
+
+  <script src="/static/js/comum.js"></script>
+  <script>
+  (() => {
+    const $ = (id) => document.getElementById(id);
+    const { esc, dur } = GAV;
+    const NOMES = { inicio: "▶ Começou", pausa: "Pausou", fim: "✓ Terminou", contato: "Falou c/ cliente" };
+
+    function periodo(p) {
+      const iso = (d) => d.toLocaleDateString("en-CA", { timeZone: GAV.fuso() });
+      const hoje = GAV.agora();
+      if (p === "hoje") return [iso(hoje), iso(hoje)];
+      if (p === "ontem") { const d = new Date(hoje.getTime() - 864e5); return [iso(d), iso(d)]; }
+      const n = parseInt(p, 10);
+      return [iso(new Date(hoje.getTime() - (n - 1) * 864e5)), iso(hoje)];
+    }
+
+    async function carregar(de, ate) {
+      $("de").value = de; $("ate").value = ate;
+      $("csv").href = `/api/eventos.csv?de=${de}&ate=${ate}`;
+      const r = await GAV.api(`/api/relatorio?de=${de}&ate=${ate}`);
+      const f = (s) => new Date(s + "T12:00").toLocaleDateString("pt-BR");
+      $("sub").textContent = de === ate ? f(de) : `${f(de)} a ${f(ate)}`;
+      $("tecnicos").innerHTML = r.tecnicos.map((t) => `<tr>
+        <td class="nome">${esc(t.nome)}</td><td class="n">${t.iniciadas}</td><td class="n">${t.finalizadas}</td>
+        <td class="n">${t.pausas}</td><td class="n ${t.trocas ? "alerta" : ""}">${t.trocas}</td>
+        <td class="n">${t.segundos ? dur(t.segundos) : "—"}</td>
+        <td class="n">${t.media_por_os_segundos ? dur(t.media_por_os_segundos) : "—"}</td></tr>`).join("")
+        || '<tr><td colspan="7" class="muted">Sem técnicos cadastrados.</td></tr>';
+      $("paradas").innerHTML = r.paradas.length ? `<div class="tabela"><table><thead><tr><th>OS</th><th>Aparelho</th><th>Cliente</th>
+        <th>Técnico</th><th>Motivo</th><th>Parada desde</th><th class="n">Tempo já gasto</th></tr></thead><tbody>${
+        r.paradas.map((p) => `<tr><td class="nome">${esc(p.os)}</td><td>${esc(p.aparelho)}</td><td>${esc(p.cliente)}</td>
+          <td>${esc(p.tecnico || "")}</td><td class="${p.motivo === "troca" ? "alerta" : ""}">${esc(p.motivo_nome || "sem motivo")}</td>
+          <td>${esc(GAV.quando(p.desde))}</td><td class="n">${dur(p.segundos_trabalhados)}</td></tr>`).join("")
+        }</tbody></table></div>` : '<div class="vazio">Nenhuma OS parada no meio.</div>';
+      $("eventos").innerHTML = r.eventos.length ? `<div class="tabela"><table><thead><tr><th>Quando</th><th>Técnico</th><th>OS</th>
+        <th>Ação</th><th>Motivo</th><th>Aparelho</th><th>Cliente</th></tr></thead><tbody>${
+        r.eventos.map((e) => `<tr><td>${esc(GAV.quando(e.ts))}</td><td>${esc(e.tecnico)}</td><td class="nome">${esc(e.os)}</td>
+          <td>${NOMES[e.tipo] || esc(e.tipo)}${e.auto ? ' <span class="faint">(automático)</span>' : ""}</td>
+          <td>${esc(e.motivo_nome || "")}</td><td>${esc(e.aparelho)}</td><td>${esc(e.cliente)}</td></tr>`).join("")
+        }</tbody></table></div>` : '<div class="vazio">Nenhum registro no período.</div>';
+    }
+
+    document.querySelectorAll("[data-p]").forEach((b) => b.onclick = () => {
+      document.querySelectorAll("[data-p]").forEach((x) => x.classList.toggle("on", x === b));
+      carregar(...periodo(b.dataset.p));
+    });
+    ["de", "ate"].forEach((id) => $(id).onchange = () => {
+      document.querySelectorAll("[data-p]").forEach((x) => x.classList.remove("on"));
+      if ($("de").value && $("ate").value) carregar($("de").value, $("ate").value);
+    });
+    GAV.api("/api/config").then((c) => {
+      document.title = `Relatório — ${c.loja}`;
+      GAV.definirFuso(c.fuso);
+      carregar(...periodo("hoje"));
+    });
+  })();
+  </script>
+</body>
+</html>
