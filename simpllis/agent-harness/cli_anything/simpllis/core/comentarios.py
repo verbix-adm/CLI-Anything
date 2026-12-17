@@ -240,7 +240,8 @@ def ler_observacao(client: SimpllisClient, movimento: str, tem_texto: bool = Fal
 
 def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[str],
            tem_texto: bool = False, mandou: Callable[[], None] | None = None,
-           visto: dict[str, Any] | None = None, travada: str | None = None) -> bool:
+           visto: dict[str, Any] | None = None, travada: str | None = None,
+           vendedor: list[str] | None = None) -> bool:
     """Put ``bloco`` in the notes of the OS; True when the notes had to change.
 
     ``conhecidos``: starts of lines the bridge may have written there before (the new block's are
@@ -252,6 +253,9 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     the seller's text left when Simpllis changed it on an earlier save; while the notes still have
     it, nothing is written and nothing counts as written, not even notes that already have the
     block (Preço Certo keeps telling the Bancada to check the notes until someone edits them).
+    ``vendedor``: after a save whose read-back failed, the seller's text before it and the one it
+    sent; any other text now (Simpllis may have changed it then) stops the OS like ``travada``. A
+    save sends ``visto["vendedor"]`` with these two, and takes them out once it read the notes back.
     Otherwise notes already right need no write, so they count as written.
     """
     if not bloco_valido(bloco):
@@ -264,12 +268,17 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     if travada is not None and normal(sem_bloco(atual, conhecidos)) == travada:
         raise TextoMudou("o Simpllis mudou o texto do vendedor numa gravação; não gravo mais nesta OS "
                          "até alguém mexer nas observações", travada)
+    if vendedor is not None and normal(sem_bloco(atual, conhecidos)) not in vendedor:
+        raise TextoMudou("o texto do vendedor mudou depois de uma gravação que não consegui conferir; "
+                         "não gravo mais nesta OS até alguém mexer nas observações",
+                         normal(sem_bloco(atual, conhecidos)))
     if normal(novo) == normal(atual):
         return False
     if ARRISCADO.search(sem_bloco(atual, conhecidos)):
         raise TextoDoVendedor("as observações do vendedor têm < > ou emoji; não mexi para não cortar o texto")
     if visto is not None:
         visto.pop("linhas", None)
+        visto["vendedor"] = [normal(sem_bloco(atual, conhecidos)), normal(sem_bloco(novo, conhecidos))]
     client.request("POST", OBS_PATH, data={"id_movimento": movimento, "obs_movimento": novo})
     if mandou:
         mandou()
@@ -277,6 +286,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     lido = ler_observacao(client, movimento, bool(normal(novo)))
     if visto is not None:
         visto["linhas"] = linhas_presentes(lido, conhecidos)
+        visto.pop("vendedor", None)
     if normal(lido) != normal(novo):
         vendedor = normal(sem_bloco(lido, conhecidos))
         if vendedor != normal(sem_bloco(novo, conhecidos)):
@@ -458,9 +468,13 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
 
             visto: dict[str, Any] = {}
             travada = (diario.get(movimento) or {}).get("travada")
+            vendedor = (diario.get(movimento) or {}).get("vendedor")
+            if not (isinstance(vendedor, list) and all(isinstance(x, str) for x in vendedor)):
+                vendedor = None
             try:
                 escreveu = gravar(client, movimento, bloco, conhecidos, tem_texto, mandou=anotar,
-                                  visto=visto, travada=travada if isinstance(travada, str) else None)
+                                  visto=visto, travada=travada if isinstance(travada, str) else None,
+                                  vendedor=vendedor)
             except AuthRequired:
                 raise
             except (httpx.HTTPError, SimpllisError) as exc:
@@ -475,14 +489,22 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                 # newer than the journal's: the reading does not compare against the old one. With
                 # them, Preço Certo follows what the bridge saw and may send nothing more, so the
                 # reading keeps watching this OS (the journal has what the notes had then).
-                # (A ``TextoMudou`` comes after a save, so the journal has this OS.)
+                # (A ``TextoMudou`` comes after a save, so the journal has this OS.) A save whose
+                # read-back failed leaves the seller's text it may have changed (``vendedor``), for
+                # the next reading to check; the reading that saw the notes takes it out. An OS still
+                # sent to the bridge stays in the journal (``em``), even locked with no write.
                 if movimento in diario:
                     if "linhas" in visto:
                         diario[movimento].pop("pendente", None)
                     else:
                         diario[movimento]["pendente"] = True
+                    if "vendedor" in visto:
+                        diario[movimento]["vendedor"] = visto["vendedor"]
+                    elif "linhas" in visto:
+                        diario[movimento].pop("vendedor", None)
                     if isinstance(exc, TextoMudou):
                         diario[movimento]["travada"] = exc.texto
+                    diario[movimento]["em"] = agora()
                     salvar(diario)
                 continue
             resultados.append({**base, "resultado": "gravada", "movimento": movimento})

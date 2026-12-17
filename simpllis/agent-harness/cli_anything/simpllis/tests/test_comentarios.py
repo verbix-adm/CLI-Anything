@@ -247,6 +247,76 @@ def test_os_travada_com_o_bloco_certo_conta_como_gravada_depois_que_mexem():
     assert s.gravacoes == []
 
 
+def test_gravacao_sem_conferir_que_mudou_o_texto_trava_na_volta_seguinte():
+    """The save went but the read-back failed: the next round finds the block there, yet the seller's
+    text is neither the one before nor the one sent (Simpllis changed it), so the OS stops instead
+    of counting as written."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix & cartão"}, escapa=True, cai_depois={"30029093"})
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and "motivo" not in r and "linhas" not in r
+    assert diario["30029093"]["vendedor"] == ["Pix & cartão", "Pix & cartão"]
+    assert diario["30029093"]["pendente"] is True and "travada" not in diario["30029093"]
+    s.cai_depois.clear()
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and r["motivo"] == "texto_mudou" and r["linhas"] == sorted(K)
+    assert diario["30029093"]["travada"] == "Pix &amp; cartão" and "vendedor" not in diario["30029093"]
+    assert len(s.gravacoes) == 1
+    # Still locked the round after (no write, same reason), until someone edits the notes.
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 3000.0)
+    assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
+
+
+def test_gravacao_sem_conferir_que_deu_certo_ou_nao_foi_segue_normal():
+    """The read-back failed, but the seller's text is the one sent (the save went fine) or the one
+    before (the save did not go): the next round goes on as usual."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix & cartão"}, cai_depois={"30029093"})
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    assert pc.resultados[0]["resultado"] == "erro" and "vendedor" in diario["30029093"]
+    s.cai_depois.clear()
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["resultado"] == "gravada" and len(s.gravacoes) == 1
+    assert "vendedor" not in diario["30029093"] and "pendente" not in diario["30029093"]
+    # The save did not go (Simpllis kept the old notes) and the read-back failed: written again.
+    pc = PrecoCerto({"os": [_os("29100", "30029100")]})
+    s = Simpllis({"30029100": "Pix & cartão"}, nao_guarda={"30029100"}, cai_depois={"30029100"})
+    diario = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    s.cai_depois.clear()
+    s.nao_guarda.clear()
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["resultado"] == "gravada" and len(s.gravacoes) == 2
+    assert s.notas["30029100"] == "Pix & cartão\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+
+
+def test_os_travada_que_continua_vindo_nao_sai_do_diario():
+    """Preço Certo keeps sending a locked OS (hourly): the journal keeps it past its 45 days, so the
+    bridge never forgets the lock and writes over the seller's text again."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix & cartão"}, escapa=True)
+    diario: dict = {}
+    dia = 86_400.0
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    assert diario["30029093"]["travada"] == "Pix &amp; cartão"
+    pc.lote = {"os": [_os("29093", "30029093", bloco=BLOCO + "\n17/12 16:00 Pedro: pronto")]}
+    for vez in (30, 46, 47, 92):
+        pc.resultados.clear()
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc),
+                  agora=lambda vez=vez: 1000.0 + vez * dia)
+        assert pc.resultados[0]["motivo"] == "texto_mudou", vez
+        assert diario["30029093"]["travada"] == "Pix &amp; cartão", vez
+    assert len(s.gravacoes) == 1
+
+
 def test_tirar_o_ultimo_comentario_das_observacoes_so_com_o_bloco():
     """The notes were only the block: taking the last comment out leaves them empty, and that is right."""
     s = Simpllis({"1": BLOCO.replace("\n", "\r\n")})

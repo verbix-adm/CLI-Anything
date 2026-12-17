@@ -95,8 +95,12 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   someone edits the notes there (`motivo: texto_mudou`, sent every time
   Preço Certo asks and the notes can be read, even when they already have
   the block; a failed read sends a plain error, which does not clear the
-  warning in Preço Certo; otherwise notes that already have the right
-  block need no write and count as written). A failed write
+  warning in Preço Certo, and a locked OS Preço Certo still sends stays in
+  `ponte-comentarios.json` past its 45 days; otherwise notes that already
+  have the right block need no write and count as written). When the
+  read-back after a save fails, the next reading checks the seller's text:
+  anything but the text before the save or the one it sent (Simpllis may
+  have changed it) stops the OS the same way. A failed write
   also reports which of its lines the notes had (`linhas`), but only when the
   notes were read after the save (or nothing was saved).
   `ponte-comentarios.json` keeps the last block written on each OS: when the
@@ -108,7 +112,8 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   since Preço Certo sends that one again; a failure that reported `linhas`
   leaves the reading watching, since Preço Certo follows those lines and may
   send nothing more; a locked OS is told too, and
-  the write again brings back the reason), and Preço Certo sends the missing
+  the write again brings back the reason, though Preço Certo changes
+  nothing on it until a write goes), and Preço Certo sends the missing
   comments again. The block is left out of the `defeito` sent to Preço Certo
   (`core/comentarios.py`). These two are the only things the bridge writes in
   Simpllis.
