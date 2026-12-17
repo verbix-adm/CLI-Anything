@@ -469,11 +469,16 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                     erro.update(movimento=movimento, linhas=visto["linhas"])
                 resultados.append(erro)
                 conta["erros"] += 1
-                # Preço Certo's block is newer than the journal's: the reading does not compare
-                # against the old one.
+                # Without ``linhas``, Preço Certo keeps this OS to send again, and its block is
+                # newer than the journal's: the reading does not compare against the old one. With
+                # them, Preço Certo follows what the bridge saw and may send nothing more, so the
+                # reading keeps watching this OS (the journal has what the notes had then).
                 # (A ``TextoMudou`` comes after a save, so the journal has this OS.)
                 if movimento in diario:
-                    diario[movimento]["pendente"] = True
+                    if "linhas" in visto:
+                        diario[movimento].pop("pendente", None)
+                    else:
+                        diario[movimento]["pendente"] = True
                     if isinstance(exc, TextoMudou):
                         diario[movimento]["travada"] = exc.texto
                     salvar(diario)

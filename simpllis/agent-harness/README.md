@@ -88,8 +88,9 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   wherever they are (a line the seller types in the same shape stays, and one
   typed between two comment lines stays too, right after the block). It never writes when the
   edit screen did not bring the notes field, when the notes came back empty
-  but should have text, or when the seller's text has `<`, `>` or emoji (a
-  save could cut it there; the error says so, `motivo: texto_do_vendedor`).
+  but should have text, or when the seller's text has `<`, `>` or an emoji
+  outside the basic Unicode plane, like 👍 (a save could cut it there; the
+  error says so, `motivo: texto_do_vendedor`; symbols like ✅ stay fine).
   If a save changed the seller's text, it stops writing on that OS until
   someone edits the notes there (`motivo: texto_mudou`; notes that already
   have the right block need no write and count as written). A failed write
@@ -100,7 +101,10 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   tells Preço Certo which of its lines are there (`resultado: conferida`, at
   most every 30 minutes per OS, even after a write in between, and once per
   change in the notes, noted only once Preço Certo got it; not while Preço
-  Certo has a newer block that failed to go; a locked OS is told too, and
+  Certo has a newer block that failed to go without the notes being read,
+  since Preço Certo sends that one again; a failure that reported `linhas`
+  leaves the reading watching, since Preço Certo follows those lines and may
+  send nothing more; a locked OS is told too, and
   the write again brings back the reason), and Preço Certo sends the missing
   comments again. The block is left out of the `defeito` sent to Preço Certo
   (`core/comentarios.py`). These two are the only things the bridge writes in

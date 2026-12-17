@@ -215,16 +215,19 @@ def test_simpllis_que_mudou_o_texto_trava_a_os_ate_mexerem_nas_observacoes():
     pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2100.0)
     assert len(s.gravacoes) == 1 and pc.resultados[0]["motivo"] == "texto_mudou"
-    # The reading does not send a "conferida" for it either (Preço Certo already knows).
+    # The error told Preço Certo which lines are there, so the reading keeps watching this OS: an
+    # old page that erases the block is told (nothing is written by the bridge on its own).
     pc.lote = {"os": []}
     pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {"30029093": "Pix"}, diario, transport=httpx.MockTransport(pc),
               agora=lambda: 1000.0 + com.CURA_ESPERA_S + 1)
-    assert pc.resultados == []
+    assert pc.resultados == [{"resultado": "conferida", "numero": "29093", "movimento": "30029093", "linhas": []}]
+    assert len(s.gravacoes) == 1
     # Someone fixed the notes in Simpllis: the bridge writes again.
     s.escapa = False
     s.notas["30029093"] = "Pix e cartão\r\n\r\n" + BLOCO.replace("\n", "\r\n")
     pc.lote = {"os": [_os("29093", "30029093", bloco="Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela")]}
+    pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 9000.0)
     assert pc.resultados[0]["resultado"] == "gravada" and "travada" not in diario["30029093"]
     assert s.notas["30029093"] == "Pix e cartão\r\n\r\nComentários do técnico:\r\n17/12 14:32 Pedro: troquei a tela"
@@ -390,7 +393,8 @@ def test_nao_recoloca_bloco_velho_da_os_que_o_preco_certo_mandou():
 
 def test_gravacao_que_falhou_nao_deixa_o_diario_recolocar_o_bloco_velho():
     """The write of Preço Certo's new block failed after Simpllis took it (read-back wrong). In the
-    next rounds Preço Certo does not resend it (hourly wait): the journal's block is not put back."""
+    next rounds Preço Certo does not resend it (hourly wait): the journal's block is not put back.
+    The error said which lines the notes had, so a later save over the OS is told to Preço Certo."""
     novo_bloco = "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela"
     obs = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n")
     pc = PrecoCerto({"os": [_os("29093", "30029093", bloco=novo_bloco, removidos=(ID2,))]})
@@ -399,13 +403,16 @@ def test_gravacao_que_falhou_nao_deixa_o_diario_recolocar_o_bloco_velho():
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc),
                       agora=lambda: 10_000.0)
     assert conta["erros"] == 1 and len(s.gravacoes) == 1
-    assert diario["30029093"]["pendente"] is True and diario["30029093"]["bloco"] == novo_bloco
+    assert "pendente" not in diario["30029093"] and diario["30029093"]["bloco"] == novo_bloco
+    assert pc.resultados[0]["linhas"] == sorted(K)
     pc.lote = {"os": []}
     s.nao_guarda.clear()
     s.notas["30029093"] = MODELO  # and someone saved the OS over it
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
                       agora=lambda: 10_000.0 + com.CURA_ESPERA_S + 1)
-    assert conta["conferidas"] == 0 and len(s.gravacoes) == 1
+    assert conta["conferidas"] == 1 and len(s.gravacoes) == 1
+    assert pc.resultados[-1] == {"resultado": "conferida", "numero": "29093", "movimento": "30029093",
+                                 "linhas": []}
     # Preço Certo sends it again: written, and the journal takes it from there.
     pc.lote = {"os": [_os("29093", "30029093", bloco=novo_bloco, removidos=(ID2,))]}
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
@@ -596,3 +603,18 @@ def test_os_travada_que_perdeu_o_bloco_tambem_avisa():
     com.ciclo(URL, SEGREDO, _client(s), {"30029093": "Pix &amp; cartão"}, diario,
               transport=httpx.MockTransport(pc), agora=lambda: 3000.0)
     assert pc.resultados == [{"resultado": "conferida", "numero": "29093", "movimento": "30029093", "linhas": []}]
+
+
+def test_erro_sem_linhas_deixa_a_os_para_o_preco_certo_mandar_de_novo():
+    """The read-back failed after the save: no lines went, so Preço Certo keeps the OS to send again,
+    and meanwhile the reading does not compare against a block the bridge is not sure of."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": MODELO}, cai_depois={"30029093"})
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    assert diario["30029093"]["pendente"] is True and "linhas" not in pc.resultados[0]
+    pc.lote = {"os": []}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0 + com.CURA_ESPERA_S + 1)
+    assert pc.resultados == []
