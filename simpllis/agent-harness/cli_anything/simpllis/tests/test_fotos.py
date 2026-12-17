@@ -145,6 +145,26 @@ def _rodar(pc, simpllis, diario=None, **kw):
                        transport=httpx.MockTransport(pc), download=httpx.MockTransport(pc), **kw)
 
 
+def test_diario_cortado_no_meio_nao_sobe_a_foto_duas_vezes():
+    """A save of ``ponte-fotos.json`` cut halfway (written in place on Windows, then a power cut)
+    used to load as an empty journal, and the photo went to the sale again. The journal falls back
+    to its previous good copy, ``.bak``."""
+    pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []}, status_post=503)
+    subidas: list = []
+    venda: dict = {}
+    with pytest.raises(Exception):
+        _rodar(pc, _simpllis_fotos(subidas, venda=venda))
+    assert ID1 in fotos.carregar_diario()
+    texto = fotos.arquivo_diario().read_text(encoding="utf-8")
+    fotos.arquivo_diario().write_text(texto[: len(texto) // 2], encoding="utf-8")
+    assert ID1 in fotos.carregar_diario()
+    pc.status_post = 200
+    _rodar(pc, _simpllis_fotos(subidas, venda=venda))
+    assert subidas == ["30029093"], "subiu uma vez só"
+    assert pc.resultados == [{"id": ID1, "resultado": "enviada", "movimento": "30029093", "foto": "f1.jpg"}]
+    assert fotos.carregar_diario() == {}
+
+
 @pytest.mark.parametrize("perda", ["perdida", "perdida500"])
 def test_resposta_do_simpllis_perdida_adota_a_foto_que_entrou(perda):
     # A foto entrou na venda, mas a resposta do Simpllis se perdeu: a ponte confere a venda e não
