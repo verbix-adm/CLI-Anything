@@ -38,7 +38,7 @@ See `SIMPLLIS.md` for the architecture and the endpoint map.
 - **Regra da loja:** todo orçamento ou venda com pelo menos um item de **serviço** (`tipo` 1; produto é `tipo` 0) é uma OS.
 - A OS é aberta como **orçamento** (`status` 0) e vira **venda** (`status` 1) quando o cliente paga e retira. O número é `codigo_movimento`; `data_hora_cadastro` é a entrada e `data_hora_venda` (na venda) é a retirada.
 - Orçamento a R$ 0,00 = ainda sem orçamento; com valor = orçado.
-- O Simpllis não registra técnico nem prazo dessas OS: isso vem da Bancada do Preço Certo. O pipeline do Simpllis não é usado.
+- O Simpllis não registra técnico dessas OS, e a loja não preenche a data de entrega: o técnico vem da Bancada do Preço Certo e, sem data de entrega, o prazo é o padrão do Preço Certo (fechamento do dia de loja seguinte à entrada). O pipeline do Simpllis não é usado.
 - Senhas de aparelho do cadastro do cliente são descartadas na leitura.
 - **Sessão:** o login tem reCAPTCHA. Basta o cookie `_bsid` de um navegador logado (`auth import-cookies`).
 
@@ -54,6 +54,11 @@ Preço Certo app every minute, authorised by the key the admin generates there
   asks for the key, and puts the bridge in the Windows Startup folder. On
   Windows the login window uses the Edge that ships with Windows (no browser
   download).
+- **TV on the same PC:** `windows/instalar-tv.bat` asks for the TV link
+  (Preço Certo, Operação → TV da assistência → Gerar link da TV) and puts a
+  shortcut in the Windows Startup folder that opens it in Edge kiosk mode
+  (full screen, its own profile in `%LOCALAPPDATA%\TV-Assistencia`), 20 s
+  after Windows starts. Alt+F4 leaves it.
 - **Login:** the Simpllis login has reCAPTCHA, so a person logs in. When
   Simpllis asks for a login, the bridge tells Preço Certo (`situacao: "login"`,
   shown in Operação) and opens Simpllis in a browser window; whoever is at the
