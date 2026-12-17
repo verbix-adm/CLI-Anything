@@ -178,3 +178,38 @@ def test_cli_ligar_guarda_a_chave():
 def test_sem_chave_a_ponte_diz_como_ligar():
     with pytest.raises(ponte.PonteErro, match="ponte ligar"):
         ponte.carregar_chave()
+
+
+def test_so_uma_ponte_por_computador(monkeypatch):
+    # Duas pontes ao mesmo tempo mandariam a mesma foto duas vezes ao Simpllis: a segunda espera.
+    from cli_anything.simpllis.utils import config
+
+    monkeypatch.setattr(ponte, "carregar_chave", lambda: ponte.Chave(URL, SEGREDO))
+    rodadas: list = []
+    monkeypatch.setattr(ponte, "ciclo", lambda *a, **kw: rodadas.append(1))
+    outra = ponte._travar(config.home() / "ponte.lock")
+    assert outra is not None
+    with pytest.raises(ponte.PonteErro, match="Outra ponte"):
+        ponte.rodar(uma_vez=True, abrir_navegador=False, log=lambda _m: None)
+    assert rodadas == []
+
+    esperas: list = []
+
+    def dormir(segundos):
+        esperas.append(segundos)
+        outra.close()  # a outra ponte fechou
+
+    def parar(*_a, **_kw):
+        rodadas.append(1)
+        raise KeyboardInterrupt  # Ctrl+C depois da primeira volta
+
+    monkeypatch.setattr(ponte.time, "sleep", dormir)
+    monkeypatch.setattr(ponte, "ciclo", parar)
+    logs: list = []
+    with pytest.raises(KeyboardInterrupt):
+        ponte.rodar(abrir_navegador=False, log=logs.append)
+    assert rodadas == [1] and esperas == [ponte.TRAVA_ESPERA_S]
+    assert logs[0] == "Outra ponte já está rodando neste computador; espero ela fechar."
+    trava = ponte._travar(config.home() / "ponte.lock")
+    assert trava is not None, "ao parar, a ponte solta a vez"
+    trava.close()

@@ -54,6 +54,8 @@ echo.
 echo Pronto. A ponte abre sozinha quando o Windows liga.
 echo Ela vai abrir o Simpllis no navegador: entre, marque "Não sou um robô"
 echo e escolha a empresa 2313 - APPLE CELL DOURADOS.
+rem Fecha a ponte antiga (se estiver aberta) para ficar uma só.
+taskkill /F /T /FI "WINDOWTITLE eq Ponte do Simpllis*" >nul 2>&1
 start "Ponte do Simpllis" /min "%INICIAR%"
 popd
 pause

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -398,11 +399,56 @@ def _comentarios(client: SimpllisClient, chave: Chave, observacoes: dict[str, st
         log(f"{hora} Comentários: {texto}.")
 
 
+TRAVA_ESPERA_S = 30.0
+
+
+def _travar(caminho: Path):
+    """Takes the one-bridge-per-computer lock; returns the open file (held while it stays open,
+    released by the system when the process ends) or None when another bridge holds it.
+
+    Two bridges at once would each send the same photo to Simpllis (the journal in ``fotos.py``
+    has no lock on Windows), and the installer used to open a new window without closing the old.
+    """
+    arquivo = open(caminho, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            arquivo.seek(0)
+            msvcrt.locking(arquivo.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(arquivo.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        arquivo.close()
+        return None
+    return arquivo
+
+
 def rodar(*, intervalo: float = INTERVALO_S, abrir_navegador: bool = True, uma_vez: bool = False,
           log: Callable[[str], None] = print) -> None:
-    """The bridge loop (Ctrl+C to stop)."""
+    """The bridge loop (Ctrl+C to stop). Only one runs per computer: a second one waits."""
     chave = carregar_chave()
     cache = carregar_cache()
+    caminho = config.home() / "ponte.lock"
+    trava = _travar(caminho)
+    if trava is None:
+        if uma_vez:
+            raise PonteErro("Outra ponte já está rodando neste computador; feche ela antes.")
+        log("Outra ponte já está rodando neste computador; espero ela fechar.")
+        while trava is None:
+            time.sleep(TRAVA_ESPERA_S)
+            trava = _travar(caminho)
+    try:
+        _rodar(chave, cache, intervalo=intervalo, abrir_navegador=abrir_navegador, uma_vez=uma_vez,
+               log=log)
+    finally:
+        trava.close()
+
+
+def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bool,
+           log: Callable[[str], None]) -> None:
     entrar = None
     if abrir_navegador:
         from ..utils import browser_backend

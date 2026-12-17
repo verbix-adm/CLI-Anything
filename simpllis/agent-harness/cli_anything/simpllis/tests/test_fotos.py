@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -58,8 +58,9 @@ def _simpllis_fotos(subidas: list, respostas=None, removidas=None, venda=None, l
 
     ``venda`` (movimento → photos) is what ``fotosMovimento`` lists; an upload adds to it. Each item
     of ``respostas`` answers one upload: an ``httpx.Response`` (the photo is not kept), ``"perdida"``
-    (kept, then the answer times out), ``"perdida500"`` (kept, then HTTP 500) or ``"caiu"`` (the
-    connection drops before Simpllis gets it). ``lista_falha`` (a list of booleans, one per listing)
+    (kept, then the answer times out), ``"perdida500"`` (kept, then HTTP 500), ``"lenta"`` (times
+    out before Simpllis keeps it; the test puts it in the sale later) or ``"caiu"`` (the connection
+    drops before Simpllis gets it). ``lista_falha`` (a list of booleans, one per listing)
     makes a listing fail.
     """
     respostas = list(respostas or [])
@@ -85,6 +86,8 @@ def _simpllis_fotos(subidas: list, respostas=None, removidas=None, venda=None, l
             resposta = respostas.pop(0) if respostas else None
             if resposta == "caiu":
                 raise httpx.ConnectError("caiu", request=req)
+            if resposta == "lenta":
+                raise httpx.ReadTimeout("sem resposta", request=req)
             if isinstance(resposta, httpx.Response):
                 return resposta
             foto = {"foto": f"f{len(subidas)}.jpg", "tamanho": len(JPEG)}
@@ -185,6 +188,60 @@ def test_conexao_caiu_antes_do_simpllis_vai_de_novo():
     assert subidas == ["30029093", "30029093"] and venda["30029093"] == [{"foto": "f2.jpg", "tamanho": len(JPEG)}]
 
 
+def test_subida_lenta_que_aparece_depois_nao_sobe_de_novo():
+    # A subida fica sem resposta e a venda ainda não mostra a foto (o Simpllis está terminando de
+    # gravar): a ponte não esquece; no minuto seguinte a foto aparece e é adotada.
+    agora = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
+    subidas: list = []
+    venda: dict = {}
+    simpllis = _simpllis_fotos(subidas, ["lenta"], venda=venda)
+    conta = _rodar(pc, simpllis, agora=agora)
+    assert conta["erros"] == 1 and "confiro no Simpllis antes de mandar de novo" in pc.resultados[0]["erro"]
+    assert "antes" in fotos.carregar_diario()[ID1]
+    pc.resultados.clear()
+    _rodar(pc, simpllis, agora=agora + timedelta(minutes=1))
+    assert subidas == ["30029093"] and pc.resultados == [], "ainda não apareceu: espera, sem subir de novo"
+    venda["30029093"] = [{"foto": "lenta.jpg", "tamanho": len(JPEG)}]
+    _rodar(pc, simpllis, agora=agora + timedelta(minutes=2))
+    assert subidas == ["30029093"], "subiu uma vez só"
+    assert pc.resultados == [{"id": ID1, "resultado": "enviada", "movimento": "30029093", "foto": "lenta.jpg"}]
+    assert fotos.carregar_diario() == {}
+
+
+def test_outra_foto_da_mesma_venda_espera_a_duvida():
+    # Enquanto a primeira foto da OS está para conferir, a segunda não vai: ela pareceria a primeira.
+    agora = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    pc = PrecoCerto({"enviar": [_foto(ID1), _foto(ID2), _foto(ID3, movimento="30029100", numero="29100")],
+                     "remover": []})
+    subidas: list = []
+    venda: dict = {}
+    simpllis = _simpllis_fotos(subidas, ["lenta"], venda=venda)
+    _rodar(pc, simpllis, agora=agora)
+    assert subidas == ["30029093", "30029100"], "a outra OS não espera"
+    venda["30029093"] = [{"foto": "lenta.jpg", "tamanho": len(JPEG)}]
+    pc.lote = {"enviar": [_foto(ID1), _foto(ID2)], "remover": []}
+    pc.resultados.clear()
+    _rodar(pc, simpllis, agora=agora + timedelta(minutes=1))
+    assert subidas == ["30029093", "30029100", "30029093"]
+    assert sorted((r["id"], r["foto"]) for r in pc.resultados) == [(ID1, "lenta.jpg"), (ID2, "f3.jpg")]
+
+
+def test_sem_aparecer_por_dez_minutos_vai_de_novo():
+    agora = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    duvida = {"movimento": "30029093", "antes": [], "bytes": len(JPEG),
+              "desde": (agora - timedelta(minutes=3)).isoformat()}
+    fotos.salvar_diario({ID1: duvida})
+    pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
+    subidas: list = []
+    venda: dict = {}
+    _rodar(pc, _simpllis_fotos(subidas, venda=venda), agora=agora)
+    assert subidas == [] and fotos.carregar_diario() == {ID1: duvida}, "3 minutos: ainda espera"
+    _rodar(pc, _simpllis_fotos(subidas, venda=venda), agora=agora + timedelta(minutes=8))
+    assert subidas == ["30029093"], "11 minutos sem aparecer: vai de novo"
+    assert pc.resultados == [{"id": ID1, "resultado": "enviada", "movimento": "30029093", "foto": "f1.jpg"}]
+
+
 def test_lista_das_fotos_fora_do_ar_nao_sobe_sem_conferir():
     pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
     subidas: list = []
@@ -213,6 +270,7 @@ def test_duvida_antiga_ou_sem_saber_qual_vai_de_novo():
 def test_achar_nova_pelo_nome_e_tamanho():
     lista = [{"foto": "velha.jpg", "tamanho": 10}, {"foto": "outra.jpg", "tamanho": 99}, {"foto": "nova.jpg", "tamanho": 10}]
     assert fotos.achar_nova(lista, ["velha.jpg"], 10) == "nova.jpg"
+    # Só há nova uma foto de outro tamanho: pode ser de alguém no Simpllis; não é tomada pela nossa.
     assert fotos.achar_nova(lista, ["velha.jpg", "nova.jpg"], 10) is None
     assert fotos.achar_nova([{"foto": "sem-tamanho.jpg"}], [], 10) == "sem-tamanho.jpg"
     with pytest.raises(fotos.Duvida):
@@ -232,7 +290,7 @@ def test_sem_espaco_erro_e_remocao():
     cheio = httpx.Response(422, json={"motivo": "limite_tamanho", "usado_bytes": 10485000})
     quebrado = httpx.Response(500, text="erro")
     pc = PrecoCerto({
-        "enviar": [_foto(ID1), _foto(ID2), _foto(ID3, url=LINK + "quebrada.jpg")],
+        "enviar": [_foto(ID1), _foto(ID2), _foto(ID3, movimento="30029100", url=LINK + "quebrada.jpg")],
         "remover": [{"id": "44444444-2222-4333-8444-555555555555", "movimento": "30029093", "foto": "f1.jpg"}],
     })
     subidas: list = []
@@ -242,7 +300,8 @@ def test_sem_espaco_erro_e_remocao():
     assert conta == {"enviadas": 0, "sem_espaco": 1, "erros": 2, "removidas": 1}
     por_id = {r["id"]: r for r in pc.resultados}
     assert por_id[ID1] == {"id": ID1, "resultado": "sem_espaco"}
-    assert por_id[ID2] == {"id": ID2, "resultado": "erro", "erro": "Simpllis respondeu 500"}
+    assert por_id[ID2] == {"id": ID2, "resultado": "erro",
+                           "erro": "Simpllis respondeu 500; confiro no Simpllis antes de mandar de novo"}
     assert por_id[ID3]["resultado"] == "erro" and "não é uma foto" in por_id[ID3]["erro"]
     assert subidas == ["30029093", "30029093"], "o que não é foto nem vai ao Simpllis"
     assert removidas == ["id_movimento=30029093&foto=f1.jpg"]

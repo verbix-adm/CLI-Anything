@@ -15,8 +15,11 @@ until Preço Certo hears about it, so a lost answer never uploads it twice.
 Before each upload the journal also keeps the names of the photos the sale
 already had: when Simpllis gives no clear answer (timeout, a 5xx, an answer
 without the photo name), the bridge lists the sale again (``fotosMovimento``)
-and adopts the one new photo of the same size instead of uploading it again;
-until it can look, it does not upload that photo again.
+and adopts the one new photo of the same size instead of uploading it again. A
+slow upload can show up later, so it keeps looking for ten minutes before
+uploading that photo again (at once only when the upload never reached
+Simpllis); meanwhile no other photo goes to that sale, so the new photos there
+stay telling.
 The contract is documented in Preço Certo ``docs/ASSISTENCIA.md``.
 """
 
@@ -38,6 +41,9 @@ REMOVE_PATH = "/v1/movimento/removeFotoMovimento"
 FOTOS_PATH = "/v1/movimento/fotosMovimento"
 # A photo whose upload could not be checked for this long is given up (it goes again if still asked).
 DUVIDA_DIAS = 2
+# An upload without a clear answer that is not in the sale yet may still be on its way: it goes again
+# only after this long without showing up.
+DUVIDA_ESPERA = timedelta(minutes=10)
 # Preço Certo only keeps photos already shrunk by the phone (≤ 2.5 MB); the bucket refuses > 5 MB.
 MAX_BYTES = 5_242_880
 MAX_RESULTADOS = 50
@@ -171,7 +177,10 @@ def _tamanho(f: dict[str, Any]) -> int | None:
 
 def achar_nova(lista: list[dict[str, Any]], antes: list[str], tamanho: int) -> str | None:
     """The photo that appeared in the sale after ``antes`` with this size (Simpllis counts the file
-    size), ``None`` when none did. Raises ``Duvida`` when more than one could be it."""
+    size), ``None`` when none did. Raises ``Duvida`` when more than one could be it.
+
+    A new photo of another size is never taken for ours (it may be one someone put in from the
+    Simpllis page, which a later delete in Preço Certo would then remove): at worst ours goes twice."""
     ja = set(antes)
     candidatas = [f["foto"].strip() for f in lista
                   if f["foto"].strip() not in ja and _tamanho(f) in (tamanho, None)]
@@ -185,14 +194,33 @@ def conferir(client: SimpllisClient, d: dict[str, Any]) -> str | None:
     return achar_nova(fotos_da_venda(client, d["movimento"]), d["antes"], d["bytes"])
 
 
-def _vencida(d: dict[str, Any], agora: datetime) -> bool:
+def _idade(d: dict[str, Any], agora: datetime) -> timedelta | None:
+    """How long ago the upload without a clear answer started (``None``: unreadable, treat as old)."""
     try:
         desde = datetime.fromisoformat(d["desde"])
     except (KeyError, TypeError, ValueError):
-        return True
+        return None
     if desde.tzinfo is None:
         desde = desde.replace(tzinfo=timezone.utc)
-    return agora - desde > timedelta(days=DUVIDA_DIAS)
+    return agora - desde
+
+
+def _vencida(d: dict[str, Any], agora: datetime) -> bool:
+    idade = _idade(d, agora)
+    return idade is None or idade > timedelta(days=DUVIDA_DIAS)
+
+
+def _esperou(d: dict[str, Any], agora: datetime) -> bool:
+    idade = _idade(d, agora)
+    return idade is None or idade >= DUVIDA_ESPERA
+
+
+def _nao_chegou(exc: Exception) -> bool:
+    """The upload surely did not leave a photo on the way: it never connected, or Simpllis answered
+    (without the name) after saving, so the sale already shows it if it was saved."""
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return True
+    return isinstance(exc, SimpllisError) and not isinstance(exc, SimpllisHTTPError)
 
 
 def tirar_do_simpllis(client: SimpllisClient, movimento: str, foto: str) -> None:
@@ -214,7 +242,8 @@ def _erro(exc: Exception) -> str:
 def _rever_duvidas(client: SimpllisClient, diario: dict[str, dict[str, Any]], agora: datetime,
                    log: Callable[[str], None], salvar: Callable[[dict], None]) -> None:
     """Photos of earlier rounds uploaded without a clear answer: look at their sale. Found, it is
-    reported as put in; not there, it goes again if Preço Certo still asks; no answer, it waits."""
+    reported as put in; still not there after ``DUVIDA_ESPERA``, it goes again if Preço Certo still
+    asks; no answer, it waits."""
     for fid, d in list(diario.items()):
         if _confirmada(d):
             continue
@@ -223,14 +252,19 @@ def _rever_duvidas(client: SimpllisClient, diario: dict[str, dict[str, Any]], ag
         except AuthRequired:
             raise
         except Duvida as exc:
+            # Waiting does not help: more photos only make more candidates.
             log(f"Foto {fid[:8]}: {exc}; ela vai de novo.")
-            foto = None
+            diario.pop(fid, None)
+            salvar(diario)
+            continue
         except (httpx.HTTPError, SimpllisError):
             if _vencida(d, agora):
                 diario.pop(fid, None)
                 salvar(diario)
             continue
         if foto is None:
+            if not _esperou(d, agora):
+                continue  # a slow upload may still show up
             diario.pop(fid, None)
         else:
             diario[fid] = {"movimento": d["movimento"], "foto": foto}
@@ -265,6 +299,9 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, diario: dict[str
                 continue
             # In Simpllis (Preço Certo just did not hear it), or still to be checked there.
             if fid in diario:
+                continue
+            # Another photo of this sale is still to be checked: this one would look like it.
+            if any(not _confirmada(d) and d["movimento"] == movimento for d in diario.values()):
                 continue
             try:
                 conteudo = baixar(str(f.get("url") or ""), download)
@@ -336,8 +373,9 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, diario: dict[str
 def _depois_da_duvida(client: SimpllisClient, diario: dict[str, dict[str, Any]], fid: str, exc: Exception,
                       erro: Callable[[str, str], None], salvar: Callable[[dict], None]) -> str | None:
     """The upload got no clear answer: the photo's name when the sale has it now. Otherwise ``None``
-    after counting the error: not there, the journal forgets it (it goes again); no answer, it stays
-    to be checked next round (no second upload meanwhile)."""
+    after counting the error: not there and the upload surely did not reach Simpllis (or answered
+    after saving), the journal forgets it (it goes again); otherwise it stays to be checked in the
+    next rounds (no second upload meanwhile, see ``_rever_duvidas``)."""
     try:
         foto = conferir(client, diario[fid])
     except AuthRequired:
@@ -349,9 +387,12 @@ def _depois_da_duvida(client: SimpllisClient, diario: dict[str, dict[str, Any]],
         erro(fid, _erro(exc) + "; confiro no Simpllis antes de mandar de novo")
         return None
     if foto is None:
-        diario.pop(fid, None)
-        salvar(diario)
-        erro(fid, _erro(exc))
+        if isinstance(exc, Duvida) or _nao_chegou(exc):
+            diario.pop(fid, None)
+            salvar(diario)
+            erro(fid, _erro(exc))
+        else:
+            erro(fid, _erro(exc) + "; confiro no Simpllis antes de mandar de novo")
     return foto
 
 

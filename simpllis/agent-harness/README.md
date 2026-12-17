@@ -62,7 +62,14 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   also keeps the names of the photos the sale already had: when Simpllis gives
   no clear answer (timeout, a 5xx, no photo name), the bridge lists the sale
   again and adopts the one new photo of the same size instead of uploading it
-  again; until it can look, that photo is not uploaded again.
+  again; until it can look, that photo is not uploaded again. A slow upload can
+  show up later, so a photo not found keeps being looked for over ten minutes
+  before it goes again (at once only when the upload never connected), and no
+  other photo goes to that sale meanwhile.
+- **One bridge per computer**: `ponte rodar` holds `ponte.lock` in the bridge
+  folder; a second one waits for the first to close (two would upload the same
+  photo twice). The Windows installer closes the old bridge window before
+  opening the new one.
 - **Technician's comments** (owner's request, 17/12/2026): the bridge asks
   Preço Certo which OS have comments that changed
   (`GET /api/assistencia/ponte/comentarios`), reads the OS notes on the edit
