@@ -19,6 +19,7 @@ ID2 = "22222222-2222-4333-8444-555555555555"
 MODELO = ("Valor do aparelho a vista:\r\n\r\nAparelho na troca:\r\n"
           "Forma de pagamento negociada: pix")
 BLOCO = "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela\n17/12 15:10 Pedro: testar Face ID"
+K = com.prefixos(BLOCO)
 
 
 @pytest.fixture(autouse=True)
@@ -29,38 +30,57 @@ def isolated_home(tmp_path, monkeypatch):
 
 # ── the block inside the notes ──────────────────────────────────────────
 def test_poe_o_bloco_no_fim_sem_mexer_no_que_o_vendedor_escreveu():
-    novo = com.trocar_bloco(MODELO, BLOCO)
+    novo = com.trocar_bloco(MODELO, BLOCO, K)
     assert novo == MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n")
     assert com.sem_bloco(novo) == MODELO.replace("\r\n", "\n")
-    assert com.normal(com.bloco_de(novo)) == com.normal(BLOCO)
+    assert com.normal(com.bloco_de(novo, K)) == com.normal(BLOCO)
     # Notes without text: only the block. Same block again: nothing changes.
-    assert com.trocar_bloco("", BLOCO) == BLOCO.replace("\n", "\r\n")
-    assert com.trocar_bloco(novo, BLOCO) == novo
+    assert com.trocar_bloco("", BLOCO, K) == BLOCO.replace("\n", "\r\n")
+    assert com.trocar_bloco(novo, BLOCO, K) == novo
+
+
+def test_linha_do_vendedor_no_mesmo_formato_fica():
+    """Only lines the bridge wrote are the block: the seller's line below it, same shape, stays."""
+    maria = "18/12 10:15 Maria: cliente retira sábado"
+    obs = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\n" + maria
+    assert com.bloco_de(obs, K) == BLOCO
+    assert com.trocar_bloco(obs, BLOCO, K) == obs
+    so_um = "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela"
+    assert com.trocar_bloco(obs, so_um, K) == (
+        MODELO + "\r\n\r\n" + so_um.replace("\n", "\r\n") + "\r\n" + maria)
+    assert com.trocar_bloco(obs, "", K) == MODELO + "\r\n\r\n" + maria
+    # With what the bridge wrote known, the seller's line is the seller's (Preço Certo sees it).
+    assert com.sem_bloco(obs, K).endswith(maria)
+    # A line Preço Certo says was a comment (deleted since) goes, even after a lost journal.
+    velho = "17/12 09:00 Pedro: velho"
+    obs = MODELO + "\r\n\r\nComentários do técnico:\r\n" + velho
+    assert com.trocar_bloco(obs, BLOCO, K | com.prefixos(velho)) == (
+        MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n"))
 
 
 def test_troca_o_bloco_no_lugar_e_guarda_o_texto_de_depois():
     velho = "Comentários do técnico:\r\n17/12 14:32 Pedro: troquei a tela"
     obs = MODELO + "\r\n\r\n" + velho + "\r\nCliente pediu nota fiscal"
-    novo = com.trocar_bloco(obs, BLOCO)
+    novo = com.trocar_bloco(obs, BLOCO, K)
     assert novo == MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\nCliente pediu nota fiscal"
     assert com.sem_bloco(novo) == (MODELO + "\r\n\r\nCliente pediu nota fiscal").replace("\r\n", "\n")
 
 
 def test_sem_comentarios_o_bloco_sai_com_a_linha_que_o_separava():
     obs = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\n"
-    assert com.trocar_bloco(obs, "") == MODELO
+    assert com.trocar_bloco(obs, "", K) == MODELO
     meio = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\nCliente pediu nota fiscal"
-    assert com.trocar_bloco(meio, "") == MODELO + "\r\n\r\nCliente pediu nota fiscal"
+    assert com.trocar_bloco(meio, "", K) == MODELO + "\r\n\r\nCliente pediu nota fiscal"
     # Nothing to take out: the notes come back untouched (even with "\n" line breaks).
-    assert com.trocar_bloco("só texto\nsegunda linha", "") == "só texto\nsegunda linha"
+    assert com.trocar_bloco("só texto\nsegunda linha", "", K) == "só texto\nsegunda linha"
     assert com.sem_bloco("só texto\nsegunda linha") == "só texto\nsegunda linha"
 
 
 def test_bloco_repetido_vira_um_so():
     obs = BLOCO + "\n\nmeio\n\n" + BLOCO
-    assert com.normal(com.bloco_de(obs)) != com.normal(BLOCO)
-    novo = com.trocar_bloco(obs, BLOCO)
-    assert com.normal(com.bloco_de(novo)) == com.normal(BLOCO)
+    assert com.normal(com.bloco_de(obs, K)) != com.normal(BLOCO)
+    novo = com.trocar_bloco(obs, BLOCO, K)
+    assert com.normal(com.bloco_de(novo, K)) == com.normal(BLOCO)
     assert "meio" in novo
 
 
@@ -79,10 +99,11 @@ def test_normal_ignora_entidades_e_quebras():
 class Simpllis:
     """Mock of the OS edit screen (notes field) and of the notes update, keeping the notes."""
 
-    def __init__(self, notas: dict[str, str], *, sem_campo=(), nao_guarda=(), falha=(), extra=None):
+    def __init__(self, notas: dict[str, str], *, sem_campo=(), nao_guarda=(), falha=(), extra=None, corta=None):
         self.notas = dict(notas)
         self.extra = extra or {}
         self.sem_campo, self.nao_guarda, self.falha = set(sem_campo), set(nao_guarda), set(falha)
+        self.corta = corta  # a save that cuts the text at this character
         self.gravacoes: list[tuple[str, str]] = []
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -101,7 +122,8 @@ class Simpllis:
             assert set(form) == {"id_movimento", "obs_movimento"}
             self.gravacoes.append((form["id_movimento"], form["obs_movimento"]))
             if form["id_movimento"] not in self.nao_guarda:
-                self.notas[form["id_movimento"]] = form["obs_movimento"]
+                obs = form["obs_movimento"]
+                self.notas[form["id_movimento"]] = obs.split(self.corta)[0] if self.corta else obs
             return httpx.Response(200, json=[])
         raise AssertionError(req.url.path)
 
@@ -109,12 +131,12 @@ class Simpllis:
 def test_gravar_le_troca_salva_e_confere():
     s = Simpllis({"30029093": MODELO + " & café"})
     client = _client(s)
-    assert com.gravar(client, "30029093", BLOCO) is True
+    assert com.gravar(client, "30029093", BLOCO, set()) is True
     [(mid, obs)] = s.gravacoes
     assert mid == "30029093"
     assert obs == MODELO + " & café\r\n\r\n" + BLOCO.replace("\n", "\r\n")
     # Already there: reads, does not save again.
-    assert com.gravar(client, "30029093", BLOCO) is False
+    assert com.gravar(client, "30029093", BLOCO, set()) is False
     assert len(s.gravacoes) == 1
 
 
@@ -122,19 +144,36 @@ def test_gravar_nao_escreve_por_cima_de_uma_leitura_ruim():
     s = Simpllis({"1": MODELO, "2": ""}, sem_campo={"1"})
     client = _client(s)
     with pytest.raises(com.SimpllisError, match="não achei as observações"):
-        com.gravar(client, "1", BLOCO)
-    # The screen says empty, but this minute's reading had text: refuse.
+        com.gravar(client, "1", BLOCO, set())
+    # The screen says empty, but the notes are known to have text: refuse.
     with pytest.raises(com.SimpllisError, match="vieram vazias"):
-        com.gravar(client, "2", BLOCO, da_leitura=MODELO)
+        com.gravar(client, "2", BLOCO, set(), tem_texto=True)
     with pytest.raises(com.SimpllisError, match="fora do formato"):
-        com.gravar(client, "2", "texto solto")
+        com.gravar(client, "2", "texto solto", set())
     assert s.gravacoes == []
 
 
 def test_gravar_confere_que_o_simpllis_guardou():
     s = Simpllis({"1": MODELO}, nao_guarda={"1"})
     with pytest.raises(com.SimpllisError, match="não guardou"):
-        com.gravar(_client(s), "1", BLOCO)
+        com.gravar(_client(s), "1", BLOCO, set())
+    # A save that cut the text (block in the middle: the seller's line after it is lost) is an error.
+    meio = BLOCO.replace("\n", "\r\n") + "\r\nretira sábado ~ às 10h"
+    s = Simpllis({"1": meio}, corta="~")
+    with pytest.raises(com.SimpllisError, match="não guardou as observações como mandei"):
+        com.gravar(_client(s), "1", "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela", K)
+
+
+def test_texto_do_vendedor_com_caracteres_arriscados_nao_e_regravado():
+    """The seller's text is never re-sent when a save could cut it; the comments stay in Preço Certo."""
+    for texto in ("bateria < 80%", "cliente avisado 👍"):
+        s = Simpllis({"1": texto})
+        with pytest.raises(com.SimpllisError, match="< > ou emoji"):
+            com.gravar(_client(s), "1", BLOCO, set())
+        assert s.gravacoes == []
+    # Only the block changes and the seller wrote nothing risky: fine (accents are fine).
+    s = Simpllis({"1": "ação: trocar tela"})
+    assert com.gravar(_client(s), "1", BLOCO, set()) is True
 
 
 # ── ciclo ───────────────────────────────────────────────────────────────
@@ -153,9 +192,9 @@ class PrecoCerto:
         return httpx.Response(self.status_post, json={"ok": True})
 
 
-def _os(numero, movimento, bloco=BLOCO, ids=(ID1,), removidos=()):
+def _os(numero, movimento, bloco=BLOCO, ids=(ID1,), removidos=(), conhecidas=(), observacao=False):
     return {"numero": numero, "movimento": movimento, "bloco": bloco, "ids": list(ids),
-            "removidos": list(removidos)}
+            "removidos": list(removidos), "conhecidas": list(conhecidas), "observacao": observacao}
 
 
 def test_ciclo_grava_e_conta_ao_preco_certo():
@@ -169,20 +208,38 @@ def test_ciclo_grava_e_conta_ao_preco_certo():
         {"numero": "29093", "ids": [ID1], "removidos": [], "resultado": "gravada", "movimento": "30029093"},
         {"numero": "29100", "ids": [ID2], "removidos": [], "resultado": "erro", "erro": "Simpllis respondeu 500"},
     ]
-    assert diario == {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1000.0}}
+    assert diario == {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 1000.0}}
     assert com.carregar_diario() == diario
     assert com.resumo(conta) == "1 OS com as observações atualizadas no Simpllis; 1 com erro (tento de novo)"
 
 
-def test_ciclo_sem_comentarios_tira_o_bloco_e_esquece_a_os():
+def test_ciclo_sem_comentarios_tira_o_bloco():
     obs = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n")
-    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco="", ids=(), removidos=(ID1,))]})
+    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco="", ids=(), removidos=(ID1,),
+                                conhecidas=BLOCO.split("\n")[1:])]})
     s = Simpllis({"30029093": obs})
-    diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
-    com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc))
+    diario: dict = {}  # journal lost (bridge reinstalled): Preço Certo's lines are enough
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0)
     assert s.notas["30029093"] == MODELO
     assert pc.resultados[0]["resultado"] == "gravada" and pc.resultados[0]["removidos"] == [ID1]
-    assert diario == {}
+    # The OS stays in the journal with an empty block: a save that brings the old block back is
+    # cleaned up like any other.
+    assert diario["30029093"]["bloco"] == "" and diario["30029093"]["prefixos"] == sorted(K)
+    pc.lote = {"os": []}
+    s.notas["30029093"] = obs  # someone saved the OS from a page opened before
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0 + com.CURA_ESPERA_S + 1)
+    assert s.notas["30029093"] == MODELO and len(s.gravacoes) == 2
+
+
+def test_observacoes_que_o_preco_certo_sabe_que_tem_texto_nao_vazias():
+    """OS out of this minute's reading: Preço Certo says the notes had text; an empty read is refused."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093", observacao=True)]})
+    s = Simpllis({"30029093": ""})
+    conta = com.ciclo(URL, SEGREDO, _client(s), {}, {}, transport=httpx.MockTransport(pc))
+    assert conta["erros"] == 1 and s.gravacoes == []
+    assert "vieram vazias" in pc.resultados[0]["erro"]
 
 
 def test_preco_certo_antigo_sem_a_rota():
@@ -217,6 +274,18 @@ def test_recoloca_o_bloco_apagado_por_quem_salvou_a_os_por_cima():
               agora=lambda: 99_999.0)
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 199_999.0)
     assert len(s.gravacoes) == 2
+
+
+def test_nao_recoloca_bloco_velho_da_os_que_o_preco_certo_mandou():
+    """The write of the new block failed: the journal's old block (with a deleted comment) is not put
+    back in its place."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco="Comentários do técnico:\n17/12 14:32 Pedro: x")]})
+    s = Simpllis({"30029093": MODELO}, falha={"30029093"})
+    diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+                      agora=lambda: 10_000.0)
+    assert conta == {"gravadas": 0, "erros": 1, "recolocadas": 0}
+    assert s.gravacoes == []
 
 
 def test_diario_esquece_os_antigas():
@@ -273,7 +342,7 @@ def test_ponte_le_grava_os_comentarios_e_tira_o_bloco_do_defeito():
             return s(req)
         return lendo(req)
 
-    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    pc = PrecoCerto({"os": [_os("29093", "30029093", conhecidas=["17/12 09:00 Pedro: velho"])]})
     leituras: list = []
 
     def preco_certo(req):

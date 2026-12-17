@@ -66,9 +66,13 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   técnico:" and one line per comment, `17/12 14:32 Pedro: texto`), saves the
   notes like the Simpllis page does on a saved quote or sale
   (`POST /v1/movimento/atualizaObsMovimento`, form `id_movimento` +
-  `obs_movimento`), reads them back to confirm and reports. The rest of the
-  notes stays as the seller wrote it; the notes print on the customer's quote.
-  It never writes when the edit screen did not bring the notes field.
+  `obs_movimento`), reads them back (they must be exactly what was sent) and
+  reports. The rest of the notes stays as the seller wrote it; the notes print
+  on the customer's quote. Only lines the bridge wrote count as the block (a
+  line the seller types in the same shape stays). It never writes when the
+  edit screen did not bring the notes field, when the notes came back empty
+  but should have text, or when the seller's text has `<`, `>` or emoji (a
+  save could cut it there).
   `ponte-comentarios.json` keeps the last block written on each OS, so a save
   in Simpllis from an old page that erases it is undone (at most every 30
   minutes per OS). The block is left out of the `defeito` sent to Preço Certo

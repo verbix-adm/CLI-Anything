@@ -15,11 +15,20 @@ same route).
 The notes print on the customer's quote and OS copy; Preço Certo shows that
 warning to the technician.
 
+Only lines the bridge itself wrote count as the block: after the header, a
+line is ours when its start ("17/12 14:32 Pedro: ") is the start of a comment
+Preço Certo sent (the live ones in ``bloco``, the deleted ones in
+``conhecidas``) or of one in the journal. A line the seller typed below the
+block in the same shape is the seller's and stays. The seller's text is never
+re-sent when it has characters a save could cut (``<``, ``>``, emoji), and the
+notes are read back after the save and must be exactly what was sent.
+
 Someone saving the OS in Simpllis from a page opened before the comments
 arrived writes the old notes back. A local journal (``ponte-comentarios.json``)
-keeps the block last written on each OS; when the reading shows the block
-missing or different, the bridge puts it back (at most once every 30 minutes
-per OS). The contract is documented in Preço Certo ``docs/ASSISTENCIA.md``.
+keeps the block last written on each OS (and the starts of every line written
+there); when the reading shows the block missing or different, the bridge puts
+it back (at most once every 30 minutes per OS). The contract is documented in
+Preço Certo ``docs/ASSISTENCIA.md``.
 """
 
 from __future__ import annotations
@@ -49,6 +58,10 @@ MAX_RESULTADOS = 50
 CURA_ESPERA_S = 30 * 60
 CURAS_POR_VEZ = 3
 DIARIO_DIAS = 45
+DIARIO_PREFIXOS = 200
+# A save could cut the seller's text at these (an HTML filter, or a 3-byte UTF-8 column): the
+# bridge then leaves the notes alone and the comments stay in Preço Certo.
+ARRISCADO = re.compile(r"[<>\U00010000-\U0010FFFF]")
 
 
 def url_comentarios(url_ponte: str) -> str:
@@ -61,8 +74,25 @@ def _linhas(texto: str) -> list[str]:
     return texto.replace("\r\n", "\n").replace("\r", "\n").split("\n") if texto else []
 
 
-def _separar(obs: str) -> tuple[list[str], list[list[str]], int | None]:
-    """The notes without any block, the blocks found, and where the first one was."""
+def prefixo(linha: str) -> str | None:
+    """The start of a comment line ("17/12 14:32 Pedro: "), or None when it is not shaped like one."""
+    m = LINHA.match(html.unescape(linha))
+    return m.group(0) if m else None
+
+
+def prefixos(*textos: str) -> set[str]:
+    """The starts of every comment line in these texts (blocks or single lines)."""
+    return {p for t in textos for linha in _linhas(t) if (p := prefixo(linha))}
+
+
+def _separar(obs: str, conhecidos: set[str] | None = None
+             ) -> tuple[list[str], list[list[str]], int | None]:
+    """The notes without any block, the blocks found, and where the first one was.
+
+    After the header, a line belongs to the block when it is shaped like a comment line and, with
+    ``conhecidos``, starts like one the bridge wrote. ``None`` (only for showing the seller's text,
+    never for writing) takes every line shaped like one.
+    """
     linhas = _linhas(obs)
     fora: list[str] = []
     blocos: list[list[str]] = []
@@ -71,7 +101,10 @@ def _separar(obs: str) -> tuple[list[str], list[list[str]], int | None]:
     while i < len(linhas):
         if linhas[i].strip() == CABECALHO:
             j = i + 1
-            while j < len(linhas) and LINHA.match(linhas[j]):
+            while j < len(linhas):
+                p = prefixo(linhas[j])
+                if p is None or (conhecidos is not None and p not in conhecidos):
+                    break
                 j += 1
             if onde is None:
                 onde = len(fora)
@@ -90,26 +123,27 @@ def _sem_brancos_no_fim(linhas: list[str]) -> list[str]:
     return linhas[:fim]
 
 
-def bloco_de(obs: str) -> str:
+def bloco_de(obs: str, conhecidos: set[str] | None = None) -> str:
     """The block(s) found in the notes, as text (two blocks never match a single one)."""
-    return "\n".join("\n".join(b) for b in _separar(obs)[1])
+    return "\n".join("\n".join(b) for b in _separar(obs, conhecidos)[1])
 
 
-def sem_bloco(obs: str) -> str:
+def sem_bloco(obs: str, conhecidos: set[str] | None = None) -> str:
     """The notes without the block: what the seller wrote (Preço Certo shows it as ``defeito``)."""
-    fora, blocos, _ = _separar(obs)
+    fora, blocos, _ = _separar(obs, conhecidos)
     if not blocos:
         return obs
     return "\n".join(_sem_brancos_no_fim(fora)).strip()
 
 
-def trocar_bloco(obs: str, bloco: str) -> str:
+def trocar_bloco(obs: str, bloco: str, conhecidos: set[str]) -> str:
     """The notes with ``bloco`` in place of the old one (at the end when there was none).
 
     An empty ``bloco`` takes the block out. Text outside the block is kept as it was (line breaks
-    become ``\\r\\n``, as the Simpllis page saves them).
+    become ``\\r\\n``, as the Simpllis page saves them). ``conhecidos``: the starts of the lines the
+    bridge may have written there (see ``_separar``).
     """
-    fora, blocos, onde = _separar(obs)
+    fora, blocos, onde = _separar(obs, conhecidos)
     novas = _linhas(bloco.strip()) if bloco.strip() else []
     if not blocos and not novas:
         return obs
@@ -140,37 +174,43 @@ def bloco_valido(bloco: str) -> bool:
 
 
 # ── Simpllis ────────────────────────────────────────────────────────────
-def ler_observacao(client: SimpllisClient, movimento: str, da_leitura: str | None = None) -> str:
+def ler_observacao(client: SimpllisClient, movimento: str, tem_texto: bool = False) -> str:
     """The notes of the OS right now, from its edit screen.
 
-    Refuses when the screen did not bring the notes field, or brought it empty while the reading
-    of this minute had text: writing on top of a misread would erase what the seller wrote.
+    Refuses when the screen did not bring the notes field, or brought it empty while the notes are
+    known to have text (this minute's reading, or what Preço Certo last read): writing on top of a
+    misread would erase what the seller wrote.
     """
     det = mov.detalhe(client, movimento)
     if not det.get("tem_observacao"):
         raise SimpllisError("não achei as observações da OS no Simpllis")
     obs = str(det.get("observacao") or "")
-    if not obs.strip() and (da_leitura or "").strip():
+    if not obs.strip() and tem_texto:
         raise SimpllisError("as observações vieram vazias; tento de novo")
     return obs
 
 
-def gravar(client: SimpllisClient, movimento: str, bloco: str, da_leitura: str | None = None) -> bool:
+def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[str],
+           tem_texto: bool = False) -> bool:
     """Put ``bloco`` in the notes of the OS; True when the notes had to change.
 
-    Saves like the Simpllis page (form ``id_movimento`` + ``obs_movimento``) and reads the notes
-    back to confirm the block is there.
+    ``conhecidos``: starts of lines the bridge may have written there before (the new block's are
+    added here). Saves like the Simpllis page (form ``id_movimento`` + ``obs_movimento``) and reads
+    the notes back: they must be exactly what was sent.
     """
     if not bloco_valido(bloco):
         raise SimpllisError("comentários fora do formato")
-    atual = ler_observacao(client, movimento, da_leitura)
-    novo = trocar_bloco(atual, bloco)
+    conhecidos = conhecidos | prefixos(bloco)
+    atual = ler_observacao(client, movimento, tem_texto)
+    novo = trocar_bloco(atual, bloco, conhecidos)
     if normal(novo) == normal(atual):
         return False
+    if ARRISCADO.search(sem_bloco(atual, conhecidos)):
+        raise SimpllisError("as observações do vendedor têm < > ou emoji; não mexi para não cortar o texto")
     client.request("POST", OBS_PATH, data={"id_movimento": movimento, "obs_movimento": novo})
-    lido = ler_observacao(client, movimento)
-    if normal(bloco_de(lido)) != normal(bloco):
-        raise SimpllisError("o Simpllis não guardou os comentários nas observações")
+    lido = ler_observacao(client, movimento, True)
+    if normal(lido) != normal(novo):
+        raise SimpllisError("o Simpllis não guardou as observações como mandei")
     return True
 
 
@@ -223,11 +263,21 @@ def salvar_diario(diario: dict[str, dict[str, Any]]) -> None:
     _locked_save_json(arquivo_diario(), diario)
 
 
-def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloco: str, agora: float) -> None:
-    if bloco.strip():
-        diario[movimento] = {"numero": numero, "bloco": bloco, "em": agora}
-    else:
-        diario.pop(movimento, None)
+def conhecidos_do_diario(d: dict[str, Any] | None) -> set[str]:
+    """Starts of the lines the bridge wrote on this OS (the journal's block and the older ones)."""
+    if not d:
+        return set()
+    antigos = d.get("prefixos")
+    return prefixos(str(d.get("bloco") or "")) | (
+        {str(x) for x in antigos} if isinstance(antigos, list) else set())
+
+
+def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloco: str,
+            conhecidos: set[str], agora: float) -> None:
+    """The block now on the OS. An empty one stays noted too: a save that brings back an old block
+    is then cleaned up."""
+    todos = sorted(conhecidos | conhecidos_do_diario(diario.get(movimento)))[-DIARIO_PREFIXOS:]
+    diario[movimento] = {"numero": numero, "bloco": bloco, "prefixos": todos, "em": agora}
 
 
 def _podar(diario: dict[str, dict[str, Any]], agora: float) -> None:
@@ -237,23 +287,28 @@ def _podar(diario: dict[str, dict[str, Any]], agora: float) -> None:
 
 
 def recolocar(client: SimpllisClient, observacoes: dict[str, str], diario: dict[str, dict[str, Any]],
-              feitas: set[str], agora: float, log: Callable[[str], None]) -> int:
-    """Put back blocks that a save in Simpllis erased (seen in this minute's reading)."""
+              vistas: set[str], agora: float, log: Callable[[str], None]) -> int:
+    """Put back blocks that a save in Simpllis erased (seen in this minute's reading).
+
+    ``vistas``: movimentos Preço Certo sent in this round (written or not): their block is the one
+    Preço Certo has now, not the journal's.
+    """
     recolocadas = 0
     tentadas = 0
     for movimento, d in list(diario.items()):
         if tentadas >= CURAS_POR_VEZ:
             break
-        if movimento in feitas or movimento not in observacoes:
+        if movimento in vistas or movimento not in observacoes:
             continue
-        if normal(bloco_de(observacoes[movimento])) == normal(d["bloco"]):
+        conhecidos = conhecidos_do_diario(d)
+        if normal(bloco_de(observacoes[movimento], conhecidos)) == normal(d["bloco"]):
             continue
         if agora - float(d.get("conferida") or 0) < CURA_ESPERA_S:
             continue
         d["conferida"] = agora
         tentadas += 1
         try:
-            if gravar(client, movimento, d["bloco"], observacoes[movimento]):
+            if gravar(client, movimento, d["bloco"], conhecidos, bool(observacoes[movimento].strip())):
                 recolocadas += 1
                 log(f"Comentários da OS {d['numero']} recolocados nas observações (a OS foi salva por cima).")
         except AuthRequired:
@@ -280,7 +335,7 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
     if lote is None:
         return conta
     resultados: list[dict[str, Any]] = []
-    feitas: set[str] = set()
+    vistas: set[str] = set()
     try:
         for item in lote.get("os") or []:
             numero, movimento = str(item.get("numero") or ""), str(item.get("movimento") or "")
@@ -289,9 +344,14 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
             removidos = [str(x) for x in item.get("removidos") or []]
             if not numero or not movimento.isdigit() or not isinstance(bloco, str):
                 continue
+            vistas.add(movimento)
             base = {"numero": numero, "ids": ids, "removidos": removidos}
+            # Lines Preço Certo may have had written here (deleted comments) and the journal's.
+            conhecidos = prefixos(*[str(x) for x in item.get("conhecidas") or []]) | conhecidos_do_diario(
+                diario.get(movimento))
+            tem_texto = bool(item.get("observacao")) or bool((observacoes.get(movimento) or "").strip())
             try:
-                gravar(client, movimento, bloco, observacoes.get(movimento))
+                gravar(client, movimento, bloco, conhecidos, tem_texto)
             except AuthRequired:
                 raise
             except (httpx.HTTPError, SimpllisError) as exc:
@@ -300,10 +360,9 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                 continue
             resultados.append({**base, "resultado": "gravada", "movimento": movimento})
             conta["gravadas"] += 1
-            feitas.add(movimento)
-            _anotar(diario, movimento, numero, bloco, agora())
+            _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora())
             salvar(diario)
-        conta["recolocadas"] = recolocar(client, observacoes, diario, feitas, agora(), log)
+        conta["recolocadas"] = recolocar(client, observacoes, diario, vistas, agora(), log)
     except AuthRequired:
         log("O Simpllis pediu login no meio dos comentários; eles seguem depois do login.")
     _podar(diario, agora())
