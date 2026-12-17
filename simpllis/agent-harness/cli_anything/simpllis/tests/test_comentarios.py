@@ -274,6 +274,31 @@ def test_gravacao_sem_conferir_que_mudou_o_texto_trava_na_volta_seguinte():
     assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
 
 
+@pytest.mark.parametrize("trava", ["travada", "sem_conferir"])
+def test_diario_cortado_no_meio_nao_esquece_a_trava(trava):
+    """A save of ``ponte-comentarios.json`` cut halfway (written in place on Windows, then a power
+    cut) used to load as an empty journal: the OS, whose notes already have the block, counted as
+    written and Preço Certo dropped the warning while the seller's text was still the changed one.
+    The journal falls back to its previous good copy, ``.bak``, and keeps the lock."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix & cartão"}, escapa=True,
+                 cai_depois={"30029093"} if trava == "sem_conferir" else ())
+    com.ciclo(URL, SEGREDO, _client(s), {}, com.carregar_diario(), transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0)
+    assert trava in com.carregar_diario()["30029093"]
+    texto = com.arquivo_diario().read_text(encoding="utf-8")
+    com.arquivo_diario().write_text(texto[: len(texto) // 2], encoding="utf-8")
+    diario = com.carregar_diario()
+    assert trava in diario["30029093"]
+    s.cai_depois.clear()
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and r["motivo"] == "texto_mudou"
+    assert len(s.gravacoes) == 1 and diario["30029093"]["travada"] == "Pix &amp; cartão"
+    assert com.carregar_diario()["30029093"]["travada"] == "Pix &amp; cartão", "the next save mends the file"
+
+
 def test_gravacao_sem_conferir_que_deu_certo_ou_nao_foi_segue_normal():
     """The read-back failed, but the seller's text is the one sent (the save went fine) or the one
     before (the save did not go): the next round goes on as usual."""
