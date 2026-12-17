@@ -258,7 +258,8 @@ def test_gravacao_sem_conferir_que_mudou_o_texto_trava_na_volta_seguinte():
     [r] = pc.resultados
     assert r["resultado"] == "erro" and "motivo" not in r and "linhas" not in r
     assert diario["30029093"]["sem_conferir"] == {"vendedor": ["Pix & cartão", "Pix & cartão"],
-                                                  "antes": "", "mandado": BLOCO}
+                                                  "antes": "", "mandado": BLOCO,
+                                                  "enviado": "Pix & cartão\n\n" + BLOCO}
     assert diario["30029093"]["pendente"] is True and "travada" not in diario["30029093"]
     s.cai_depois.clear()
     pc.resultados.clear()
@@ -396,6 +397,34 @@ def test_gravacao_sem_conferir_que_cortou_o_texto_trava():
     assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
 
 
+def test_gravacao_sem_conferir_cortada_numa_linha_nova_trava():
+    """A save cut by length right at the start of the new comment line leaves the block from before
+    there; but the notes are a cut of what was sent (the seller's line after the block is gone), so
+    the OS stops all the same."""
+    l1 = BLOCO.split("\n")[1]
+    velho = com.CABECALHO + "\n" + l1
+    notas = "pix\r\n\r\n" + velho.replace("\n", "\r\n") + "\r\nretira sábado às 10h"
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": notas}, cai_depois={"30029093"})
+
+    def corta_no_tamanho(req):
+        resp = s(req)
+        if req.url.path == com.OBS_PATH:
+            enviado = s.notas["30029093"]
+            s.notas["30029093"] = enviado[:len(notas) - len("\r\nretira sábado às 10h") + len("\r\n17/12 15")]
+        return resp
+
+    diario: dict = {"30029093": {"numero": "29093", "bloco": velho, "prefixos": sorted(com.prefixos(velho)),
+                                 "em": 900.0}}
+    com.ciclo(URL, SEGREDO, _client(corta_no_tamanho), {}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0)
+    assert s.notas["30029093"].endswith(l1 + "\r\n17/12 15")
+    s.cai_depois.clear()
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
+
+
 def test_gravacao_recusada_nao_fica_para_conferir():
     """Simpllis asked for login (or answered 4xx) to the save: it surely did not go, so a seller's
     edit meanwhile does not stop the OS."""
@@ -412,6 +441,9 @@ def test_gravacao_recusada_nao_fica_para_conferir():
         com.ciclo(URL, SEGREDO, _client(recusa), {}, diario, transport=httpx.MockTransport(pc),
                   agora=lambda: 1000.0)
         assert "sem_conferir" not in diario["30029093"], recusa_com
+        if recusa_com == 422:
+            # Read and not saved: Preço Certo gets the lines that are there.
+            assert pc.resultados[0]["linhas"] == [] and pc.resultados[0]["movimento"] == "30029093"
         s.notas["30029093"] = "Pix\r\nPago 17/12"
         pc.resultados.clear()
         com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)

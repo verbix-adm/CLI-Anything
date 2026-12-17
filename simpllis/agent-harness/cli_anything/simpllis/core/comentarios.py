@@ -258,8 +258,8 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     the seller's text before it and the one it sent, and the block before it (``antes``) and the
     one it sent (``mandado``). A seller's text that is neither may be Simpllis's doing (a cut or an
     escape, which can also take the bridge's lines with it): the OS stops like ``travada``, unless
-    the notes still have the block from before, not empty and not the one sent (then the save did
-    not go, and the change is someone else's). ``vai`` gets that, for the next reading, before each
+    the notes still have the block from before, not empty and not the one sent, and are not a cut
+    of the notes sent (``enviado``): then the save did not go, and the change is someone else's. ``vai`` gets that, for the next reading, before each
     save (``visto["sem_conferir"]`` too, until the notes are read back), so any failure after it,
     even the process stopping, leaves it noted; ``vai(None)`` when Simpllis surely refused the save
     (login, or a 4xx answer). Otherwise notes already right need no write, so they count as written.
@@ -279,7 +279,8 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
                          "até alguém mexer nas observações", travada)
     if sem_conferir is not None and vendedor not in sem_conferir["vendedor"]:
         antes = sem_conferir["antes"]
-        if not (antes and antes != sem_conferir["mandado"] and normal(bloco_de(atual, conhecidos)) == antes):
+        if not (antes and antes != sem_conferir["mandado"] and normal(bloco_de(atual, conhecidos)) == antes
+                and not sem_conferir["enviado"].startswith(normal(atual))):
             raise TextoMudou("o texto do vendedor mudou numa gravação que não consegui conferir; não "
                              "gravo mais nesta OS até alguém mexer nas observações", vendedor)
     if normal(novo) == normal(atual):
@@ -287,7 +288,8 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     if ARRISCADO.search(sem_bloco(atual, conhecidos)):
         raise TextoDoVendedor("as observações do vendedor têm < > ou emoji; não mexi para não cortar o texto")
     indo = {"vendedor": [vendedor, normal(sem_bloco(novo, conhecidos))],
-            "antes": normal(bloco_de(atual, conhecidos)), "mandado": normal(bloco_de(novo, conhecidos))}
+            "antes": normal(bloco_de(atual, conhecidos)), "mandado": normal(bloco_de(novo, conhecidos)),
+            "enviado": normal(novo)}
     if visto is not None:
         visto.pop("linhas", None)
         visto["sem_conferir"] = indo
@@ -300,6 +302,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
         if isinstance(exc, AuthRequired) or 400 <= exc.status < 500:
             if visto is not None:
                 visto.pop("sem_conferir", None)
+                visto["linhas"] = linhas_presentes(atual, conhecidos)
             if vai:
                 vai(None)
         raise
@@ -400,8 +403,9 @@ def _sem_conferir(d: dict[str, Any] | None) -> dict[str, Any] | None:
     v = (d or {}).get("sem_conferir")
     if (isinstance(v, dict) and isinstance(v.get("vendedor"), list)
             and all(isinstance(x, str) for x in v["vendedor"])
-            and isinstance(v.get("antes"), str) and isinstance(v.get("mandado"), str)):
-        return {"vendedor": list(v["vendedor"]), "antes": v["antes"], "mandado": v["mandado"]}
+            and all(isinstance(v.get(k), str) for k in ("antes", "mandado", "enviado"))):
+        return {"vendedor": list(v["vendedor"]), "antes": v["antes"], "mandado": v["mandado"],
+                "enviado": v["enviado"]}
     return None
 
 

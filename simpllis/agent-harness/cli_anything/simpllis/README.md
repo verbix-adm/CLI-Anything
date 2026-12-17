@@ -104,8 +104,9 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   reading finds the seller's text neither the one before nor the one sent
   (Simpllis may have cut or escaped it, taking the bridge's lines along),
   the OS stops the same way, unless the notes still have the block from
-  before, not empty and not the one sent (the save did not go: the change
-  is someone else's, and the bridge just writes). A failed write
+  before, not empty and not the one sent, and are not a cut of the notes
+  sent (the save did not go: the change is someone else's, and the bridge
+  just writes). A failed write
   also reports which of its lines the notes had (`linhas`), but only when the
   notes were read after the save (or nothing was saved).
   `ponte-comentarios.json` keeps the last block written on each OS (on a
