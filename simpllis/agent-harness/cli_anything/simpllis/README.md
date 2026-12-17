@@ -93,8 +93,9 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   error says so, `motivo: texto_do_vendedor`; symbols like ✅ stay fine).
   If a save changed the seller's text, it stops writing on that OS until
   someone edits the notes there (`motivo: texto_mudou`, sent every time
-  Preço Certo asks, even when the notes already have the block, so the
-  warning stays until then; otherwise notes that already have the right
+  Preço Certo asks and the notes can be read, even when they already have
+  the block; a failed read sends a plain error, which does not clear the
+  warning in Preço Certo; otherwise notes that already have the right
   block need no write and count as written). A failed write
   also reports which of its lines the notes had (`linhas`), but only when the
   notes were read after the save (or nothing was saved).
