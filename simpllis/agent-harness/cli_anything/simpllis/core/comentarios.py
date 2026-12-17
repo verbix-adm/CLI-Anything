@@ -366,7 +366,8 @@ def _podar(diario: dict[str, dict[str, Any]], agora: float) -> None:
 
 
 def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vistas: set[str],
-             agora: float, log: Callable[[str], None]) -> list[dict[str, Any]]:
+             agora: float, log: Callable[[str], None]
+             ) -> tuple[list[dict[str, Any]], list[tuple[str, float, str]]]:
     """Blocks a save in Simpllis erased or changed (seen in this minute's reading): one ``conferida``
     line per OS for Preço Certo, with the bridge's lines that are there now. Preço Certo then sends
     again what is missing (and takes out a deleted comment the old notes brought back), and the
@@ -375,14 +376,19 @@ def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vis
 
     ``vistas``: movimentos Preço Certo sent in this round (written or not): their block is the one
     Preço Certo has now, not the journal's.
+
+    Returns the lines and what to note in the journal once Preço Certo got them (``anotar_contadas``):
+    a POST that fails leaves nothing noted, so the next round tells again.
     """
     linhas: list[dict[str, Any]] = []
+    marcas: list[tuple[str, float, str]] = []
     for movimento, d in list(diario.items()):
         if len(linhas) >= CURAS_POR_VEZ:
             break
         # ``pendente``: the last write of Preço Certo's block failed (it knows; the journal's is
-        # older); ``travada``: the bridge stopped writing here and Preço Certo knows why.
-        if movimento in vistas or movimento not in observacoes or d.get("pendente") or d.get("travada"):
+        # older). A ``travada`` OS is told too: Preço Certo may take its block as written (notes that
+        # were already right), and sending it again brings back the reason.
+        if movimento in vistas or movimento not in observacoes or d.get("pendente"):
             continue
         conhecidos = conhecidos_do_diario(d)
         # The reading's notes come from the sales list (maybe with HTML entities): only a block
@@ -392,13 +398,21 @@ def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vis
             continue
         if agora - float(d.get("conferida") or 0) < CURA_ESPERA_S:
             continue
-        d["conferida"] = agora
-        d["contado"] = normal(lido)
+        marcas.append((movimento, agora, normal(lido)))
         linhas.append({"resultado": "conferida", "numero": d["numero"], "movimento": movimento,
                        "linhas": linhas_presentes(observacoes[movimento], conhecidos)})
         log(f"Os comentários da OS {d['numero']} mudaram nas observações (a OS foi salva por cima); "
             "aviso o Preço Certo.")
-    return linhas
+    return linhas, marcas
+
+
+def anotar_contadas(diario: dict[str, dict[str, Any]], marcas: list[tuple[str, float, str]]) -> None:
+    """Preço Certo got these ``conferida`` lines: the next one waits 30 minutes, and the same notes
+    are not told again."""
+    for movimento, agora, contado in marcas:
+        if movimento in diario:
+            diario[movimento]["conferida"] = agora
+            diario[movimento]["contado"] = contado
 
 
 # ── ciclo ───────────────────────────────────────────────────────────────
@@ -419,6 +433,7 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
         return conta
     resultados: list[dict[str, Any]] = []
     vistas: set[str] = set()
+    marcas: list[tuple[str, float, str]] = []
     try:
         for item in lote.get("os") or []:
             numero, movimento = str(item.get("numero") or ""), str(item.get("movimento") or "")
@@ -466,7 +481,7 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
             resultados.append({**base, "resultado": "gravada", "movimento": movimento})
             conta["gravadas"] += 1
             anotar(escreveu=escreveu)
-        conferidas = conferir(observacoes, diario, vistas, agora(), log)
+        conferidas, marcas = conferir(observacoes, diario, vistas, agora(), log)
         resultados.extend(conferidas)
         conta["conferidas"] = len(conferidas)
     except AuthRequired:
@@ -475,6 +490,9 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
     salvar(diario)
     if resultados:
         contar(url_ponte, segredo, resultados, transport)
+    if marcas:
+        anotar_contadas(diario, marcas)
+        salvar(diario)
     return conta
 
 

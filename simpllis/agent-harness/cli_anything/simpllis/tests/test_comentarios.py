@@ -561,3 +561,38 @@ def test_mesma_mudanca_nas_observacoes_e_contada_uma_vez():
     com.ciclo(URL, SEGREDO, _client(s), {"30029093": outro}, diario, transport=httpx.MockTransport(pc),
               agora=lambda: 10_000.0 + 4 * com.CURA_ESPERA_S)
     assert len(pc.resultados) == 2 and pc.resultados[1]["linhas"] == [com.prefixo(l1)]
+
+
+def test_aviso_que_nao_chegou_ao_preco_certo_vai_de_novo():
+    """The POST of the "conferida" failed (Preço Certo down): nothing is noted, so the next round
+    tells it again instead of taking it as told."""
+    pc = PrecoCerto({"os": []}, status_post=503)
+    s = Simpllis({"30029093": MODELO})
+    diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
+    with pytest.raises(com.SimpllisError, match="503"):
+        com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+                  agora=lambda: 10_000.0)
+    assert "conferida" not in diario["30029093"] and "contado" not in diario["30029093"]
+    assert "conferida" not in com.carregar_diario().get("30029093", {})
+    pc.status_post = 200
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 10_060.0)
+    assert [r["resultado"] for r in pc.resultados] == ["conferida"]
+    assert diario["30029093"]["conferida"] == 10_060.0
+
+
+def test_os_travada_que_perdeu_o_bloco_tambem_avisa():
+    """Simpllis changed the seller's text on a save (the OS is locked), then the block was already
+    right, so Preço Certo took the comments as written. When an old page erases the block, Preço
+    Certo hears it like on any other OS (sending again brings back the reason)."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": 'Pix & cartão'}, escapa=True)
+    diario: dict = {}
+    for agora in (1000.0, 2000.0):
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda a=agora: a)
+    assert [r["resultado"] for r in pc.resultados] == ["erro", "gravada"] and diario["30029093"].get("travada")
+    pc.lote = {"os": []}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": "Pix &amp; cartão"}, diario,
+              transport=httpx.MockTransport(pc), agora=lambda: 3000.0)
+    assert pc.resultados == [{"resultado": "conferida", "numero": "29093", "movimento": "30029093", "linhas": []}]

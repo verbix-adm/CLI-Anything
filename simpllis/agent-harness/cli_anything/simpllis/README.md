@@ -97,8 +97,10 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   reading shows it erased or different (a save from an old page), the bridge
   tells Preço Certo which of its lines are there (`resultado: conferida`, at
   most every 30 minutes per OS, even after a write in between, and once per
-  change in the notes; not while Preço Certo has a newer block that
-  failed to go), and Preço Certo sends the missing comments again. The block is left out of the `defeito` sent to Preço Certo
+  change in the notes, noted only once Preço Certo got it; not while Preço
+  Certo has a newer block that failed to go; a locked OS is told too, and
+  the write again brings back the reason), and Preço Certo sends the missing
+  comments again. The block is left out of the `defeito` sent to Preço Certo
   (`core/comentarios.py`). These two are the only things the bridge writes in
   Simpllis.
 
