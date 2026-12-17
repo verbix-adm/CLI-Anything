@@ -91,16 +91,36 @@ def test_bloco_fora_do_formato_nao_vai():
     assert not com.bloco_valido("Comentários do técnico:\n17/12 14:32 Pedro: x\nlinha solta")
 
 
-def test_normal_ignora_entidades_e_quebras():
-    assert com.normal("a &amp; b\r\nc  \r\n") == com.normal("a & b\nc")
+def test_normal_ignora_quebras_mas_nao_entidades():
+    assert com.normal("a & b\r\nc  \r\n") == com.normal("a & b\nc")
+    # The edit screen's value is already unescaped: "&amp;" there means the save escaped the text.
+    assert com.normal("a &amp; b") != com.normal("a & b")
+
+
+def test_linha_do_vendedor_no_meio_do_bloco_nao_deixa_comentario_para_tras():
+    """A seller line (or a blank one) typed between two comment lines: the bridge's lines are found
+    wherever they are, the block goes back together where its header was, and the seller's line
+    stays, after it. Deleting a comment then really takes it out."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    obs = "\r\n".join(["pix", "", com.CABECALHO, l1, "cliente aprovou", "", l2, "retira sábado"])
+    assert com.sem_bloco(obs, K) == "pix\n\ncliente aprovou\n\nretira sábado"
+    novo = com.trocar_bloco(obs, BLOCO, K)
+    assert novo == "\r\n".join(["pix", "", com.CABECALHO, l1, l2, "cliente aprovou", "", "retira sábado"])
+    so_um = com.trocar_bloco(obs, com.CABECALHO + "\n" + l1, K)
+    assert l2 not in so_um and so_um.count(l1) == 1 and "cliente aprovou" in so_um
+    # Two runs never pass for the block (the journal's check puts it back together).
+    assert com.normal(com.bloco_de(obs, K)) != com.normal(BLOCO)
+    assert com.normal(com.bloco_de(novo, K)) == com.normal(BLOCO)
 
 
 # ── Simpllis ────────────────────────────────────────────────────────────
 class Simpllis:
     """Mock of the OS edit screen (notes field) and of the notes update, keeping the notes."""
 
-    def __init__(self, notas: dict[str, str], *, sem_campo=(), nao_guarda=(), falha=(), extra=None, corta=None):
+    def __init__(self, notas: dict[str, str], *, sem_campo=(), nao_guarda=(), falha=(), extra=None, corta=None,
+                 escapa=False):
         self.notas = dict(notas)
+        self.escapa = escapa  # a save that HTML-escapes the text
         self.extra = extra or {}
         self.sem_campo, self.nao_guarda, self.falha = set(sem_campo), set(nao_guarda), set(falha)
         self.corta = corta  # a save that cuts the text at this character
@@ -123,6 +143,7 @@ class Simpllis:
             self.gravacoes.append((form["id_movimento"], form["obs_movimento"]))
             if form["id_movimento"] not in self.nao_guarda:
                 obs = form["obs_movimento"]
+                obs = html.escape(obs) if self.escapa else obs
                 self.notas[form["id_movimento"]] = obs.split(self.corta)[0] if self.corta else obs
             return httpx.Response(200, json=[])
         raise AssertionError(req.url.path)
@@ -162,6 +183,19 @@ def test_gravar_confere_que_o_simpllis_guardou():
     s = Simpllis({"1": meio}, corta="~")
     with pytest.raises(com.SimpllisError, match="não guardou as observações como mandei"):
         com.gravar(_client(s), "1", "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela", K)
+
+
+def test_gravar_percebe_o_simpllis_que_escapou_o_texto():
+    s = Simpllis({"1": 'Pix & cartão, tela 6.1"'}, escapa=True)
+    with pytest.raises(com.SimpllisError, match="não guardou as observações como mandei"):
+        com.gravar(_client(s), "1", BLOCO, set())
+
+
+def test_tirar_o_ultimo_comentario_das_observacoes_so_com_o_bloco():
+    """The notes were only the block: taking the last comment out leaves them empty, and that is right."""
+    s = Simpllis({"1": BLOCO.replace("\n", "\r\n")})
+    assert com.gravar(_client(s), "1", "", K, tem_texto=True) is True
+    assert s.notas["1"] == ""
 
 
 def test_texto_do_vendedor_com_caracteres_arriscados_nao_e_regravado():
@@ -286,6 +320,31 @@ def test_nao_recoloca_bloco_velho_da_os_que_o_preco_certo_mandou():
                       agora=lambda: 10_000.0)
     assert conta == {"gravadas": 0, "erros": 1, "recolocadas": 0}
     assert s.gravacoes == []
+
+
+def test_gravacao_que_falhou_nao_deixa_o_diario_recolocar_o_bloco_velho():
+    """The write of Preço Certo's new block failed after Simpllis took it (read-back wrong). In the
+    next rounds Preço Certo does not resend it (hourly wait): the journal's block is not put back."""
+    novo_bloco = "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela"
+    obs = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco=novo_bloco, removidos=(ID2,))]})
+    s = Simpllis({"30029093": obs}, nao_guarda={"30029093"})
+    diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 1.0}}
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc),
+                      agora=lambda: 10_000.0)
+    assert conta["erros"] == 1 and len(s.gravacoes) == 1
+    assert diario["30029093"]["pendente"] is True and diario["30029093"]["bloco"] == novo_bloco
+    pc.lote = {"os": []}
+    s.nao_guarda.clear()
+    s.notas["30029093"] = MODELO  # and someone saved the OS over it
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+                      agora=lambda: 10_000.0 + com.CURA_ESPERA_S + 1)
+    assert conta["recolocadas"] == 0 and len(s.gravacoes) == 1
+    # Preço Certo sends it again: written, and the journal takes it from there.
+    pc.lote = {"os": [_os("29093", "30029093", bloco=novo_bloco, removidos=(ID2,))]}
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+                      agora=lambda: 20_000.0)
+    assert conta["gravadas"] == 1 and "pendente" not in diario["30029093"]
 
 
 def test_diario_esquece_os_antigas():
