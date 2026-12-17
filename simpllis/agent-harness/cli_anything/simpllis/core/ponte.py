@@ -4,8 +4,10 @@ Runs on the store PC. Every minute it reads the service orders (OS) from
 Simpllis with the session of whoever logged in there, and POSTs them to the
 Preço Certo app (``/api/assistencia/ponte``), authorised by the key the admin
 generated in Preço Certo (Operação → Ponte do Simpllis). It never changes the
-OS in Simpllis; the only thing it writes there are the OS photos taken on the
-Preço Certo Bancada (``core/fotos.py``, owner's request of 17/12/2026).
+OS in Simpllis; the only things it writes there come from the Preço Certo
+Bancada (owner's requests of 17/12/2026): the OS photos (``core/fotos.py``) and
+the technician's comments, as a block of their own inside the OS notes
+(``core/comentarios.py``).
 
 Contract (``simpllis.assistencia.v1``) is documented in Preço Certo
 ``docs/ASSISTENCIA.md`` and validated by ``parsePonte`` (``lib/assistencia.ts``).
@@ -31,7 +33,7 @@ import httpx
 from ..utils import config
 from ..utils.session import _locked_save_json
 from ..utils.simpllis_backend import AuthRequired, SimpllisClient, SimpllisError
-from . import fotos
+from . import comentarios, fotos
 from . import movimentos as mov
 from . import ordens
 from .models import DEFAULT_TZ, parse_datetime
@@ -167,7 +169,8 @@ def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str,
         "cliente": _corta(os_.cliente, LIMITES["cliente"]),
         "telefone": _corta(os_.telefone, LIMITES["telefone"]),
         "aparelho": _corta(os_.aparelho, LIMITES["aparelho"]),
-        "defeito": _corta(os_.defeito, LIMITES["defeito"]),
+        # The technician's comments already live in Preço Certo: only what the seller wrote.
+        "defeito": _corta(comentarios.sem_bloco(os_.defeito or ""), LIMITES["defeito"]),
         "vendedor": _corta(record.get("vendedor_nome"), LIMITES["vendedor"]),
         "itens": [_item(i) for i in (det.get("itens") or [])][:MAX_ITENS],
     }
@@ -199,11 +202,13 @@ def _agora() -> datetime:
 
 
 def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, dias: int = JANELA_DIAS,
-                   hoje: date | None = None) -> dict[str, Any]:
+                   hoje: date | None = None, observacoes: dict[str, str] | None = None) -> dict[str, Any]:
     """Every OS of the last ``dias`` days (open and paid) plus the ones paid today.
 
     Raises ``AuthRequired`` when Simpllis asks for a login. Each movimento's
     detail is fetched once and kept in ``cache`` until Simpllis reports a change.
+    ``observacoes`` (when given) gets the notes of each OS, as Simpllis has them
+    now, for the comments (``core/comentarios.py``); they never go to Preço Certo.
     """
     cache = cache if cache is not None else {}
     hoje = hoje or _agora().date()
@@ -225,6 +230,8 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
             vistos[chave] = nao_e_os(r)
             continue
         vistos[chave] = os_da_leitura(client, r, det, cache)
+        if observacoes is not None:
+            observacoes[chave] = str(r.get("observacao") or "")
     _poda_cache(cache, {str(r.get("id_movimento")) for r in registros})
     return {
         "formato": FORMATO,
@@ -314,8 +321,9 @@ def ciclo(chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | No
 def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | None,
            log: Callable[[str], None], intervalo: float, transport: httpx.BaseTransport | None) -> str:
     hora = _agora().strftime("%H:%M")
+    observacoes: dict[str, str] = {}
     try:
-        leitura = montar_leitura(client, cache=cache)
+        leitura = montar_leitura(client, cache=cache, observacoes=observacoes)
     except AuthRequired:
         enviar(chave, aviso("login"), transport=transport)
         if entrar is None:
@@ -348,6 +356,7 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
     abertas = sum(1 for o in os_ if o["status"] == "orcamento")
     log(f"{hora} {len(os_)} OS enviadas ao Preço Certo ({abertas} abertas).")
     _fotos(client, chave, log=log, transport=transport, hora=hora)
+    _comentarios(client, chave, observacoes, log=log, transport=transport, hora=hora)
     return "ok"
 
 
@@ -363,6 +372,20 @@ def _fotos(client: SimpllisClient, chave: Chave, *, log: Callable[[str], None],
     texto = fotos.resumo(conta)
     if texto:
         log(f"{hora} Fotos: {texto}.")
+
+
+def _comentarios(client: SimpllisClient, chave: Chave, observacoes: dict[str, str], *,
+                 log: Callable[[str], None], transport: httpx.BaseTransport | None, hora: str) -> None:
+    """Comments written on the Bancada go to the OS notes; a failure here never spoils the reading."""
+    try:
+        conta = comentarios.ciclo(chave.url, chave.segredo, client, observacoes, comentarios.carregar_diario(),
+                                  transport=transport, log=lambda m: log(f"{hora} {m}"))
+    except (httpx.HTTPError, SimpllisError, ValueError) as exc:
+        log(f"{hora} Comentários: não consegui falar com o Preço Certo ({exc}). Tento no próximo minuto.")
+        return
+    texto = comentarios.resumo(conta)
+    if texto:
+        log(f"{hora} Comentários: {texto}.")
 
 
 def rodar(*, intervalo: float = INTERVALO_S, abrir_navegador: bool = True, uma_vez: bool = False,

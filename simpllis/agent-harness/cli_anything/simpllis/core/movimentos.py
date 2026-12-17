@@ -96,6 +96,8 @@ def parse_detalhe(page: str) -> dict[str, Any]:
     return {
         "itens": itens,
         "observacao": hidden.get("observacaoMovimento", ""),
+        # The bridge only rewrites the notes when the screen really brought the field.
+        "tem_observacao": "observacaoMovimento" in hidden,
         "data_entrega": hidden.get("dataEntregaMovimento", ""),
         "status": hidden.get("status", ""),
         "aparelho": aparelho if isinstance(aparelho, dict) else {},

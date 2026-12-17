@@ -180,6 +180,8 @@ def test_ciclo_da_ponte_leva_as_fotos_depois_da_leitura():
         if req.url.path.endswith("/api/assistencia/ponte"):
             leituras.append(json.loads(req.content))
             return httpx.Response(200, json={"ok": True})
+        if req.url.path.endswith("/comentarios"):
+            return httpx.Response(404, json={"error": "x"})
         return pc(req)
 
     logs: list = []

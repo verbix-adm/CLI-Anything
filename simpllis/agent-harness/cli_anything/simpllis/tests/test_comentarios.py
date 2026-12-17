@@ -1,0 +1,313 @@
+"""Comentários do técnico: Preço Certo → observações da OS no Simpllis (no network, no browser)."""
+
+from __future__ import annotations
+
+import html
+import json
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+
+from cli_anything.simpllis.core import comentarios as com
+from cli_anything.simpllis.core import movimentos, ponte
+from cli_anything.simpllis.tests.test_core import _client, _simpllis
+from cli_anything.simpllis.tests.test_ponte import SEGREDO, URL, _cenario
+
+ID1 = "11111111-2222-4333-8444-555555555555"
+ID2 = "22222222-2222-4333-8444-555555555555"
+MODELO = ("Valor do aparelho a vista:\r\n\r\nAparelho na troca:\r\n"
+          "Forma de pagamento negociada: pix")
+BLOCO = "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela\n17/12 15:10 Pedro: testar Face ID"
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("SIMPLLIS_HOME", str(tmp_path / "home"))
+    yield
+
+
+# ── the block inside the notes ──────────────────────────────────────────
+def test_poe_o_bloco_no_fim_sem_mexer_no_que_o_vendedor_escreveu():
+    novo = com.trocar_bloco(MODELO, BLOCO)
+    assert novo == MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+    assert com.sem_bloco(novo) == MODELO.replace("\r\n", "\n")
+    assert com.normal(com.bloco_de(novo)) == com.normal(BLOCO)
+    # Notes without text: only the block. Same block again: nothing changes.
+    assert com.trocar_bloco("", BLOCO) == BLOCO.replace("\n", "\r\n")
+    assert com.trocar_bloco(novo, BLOCO) == novo
+
+
+def test_troca_o_bloco_no_lugar_e_guarda_o_texto_de_depois():
+    velho = "Comentários do técnico:\r\n17/12 14:32 Pedro: troquei a tela"
+    obs = MODELO + "\r\n\r\n" + velho + "\r\nCliente pediu nota fiscal"
+    novo = com.trocar_bloco(obs, BLOCO)
+    assert novo == MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\nCliente pediu nota fiscal"
+    assert com.sem_bloco(novo) == (MODELO + "\r\n\r\nCliente pediu nota fiscal").replace("\r\n", "\n")
+
+
+def test_sem_comentarios_o_bloco_sai_com_a_linha_que_o_separava():
+    obs = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\n"
+    assert com.trocar_bloco(obs, "") == MODELO
+    meio = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\nCliente pediu nota fiscal"
+    assert com.trocar_bloco(meio, "") == MODELO + "\r\n\r\nCliente pediu nota fiscal"
+    # Nothing to take out: the notes come back untouched (even with "\n" line breaks).
+    assert com.trocar_bloco("só texto\nsegunda linha", "") == "só texto\nsegunda linha"
+    assert com.sem_bloco("só texto\nsegunda linha") == "só texto\nsegunda linha"
+
+
+def test_bloco_repetido_vira_um_so():
+    obs = BLOCO + "\n\nmeio\n\n" + BLOCO
+    assert com.normal(com.bloco_de(obs)) != com.normal(BLOCO)
+    novo = com.trocar_bloco(obs, BLOCO)
+    assert com.normal(com.bloco_de(novo)) == com.normal(BLOCO)
+    assert "meio" in novo
+
+
+def test_bloco_fora_do_formato_nao_vai():
+    assert com.bloco_valido("") and com.bloco_valido(BLOCO)
+    assert not com.bloco_valido("Comentários do técnico:")
+    assert not com.bloco_valido("17/12 14:32 Pedro: x")
+    assert not com.bloco_valido("Comentários do técnico:\n17/12 14:32 Pedro: x\nlinha solta")
+
+
+def test_normal_ignora_entidades_e_quebras():
+    assert com.normal("a &amp; b\r\nc  \r\n") == com.normal("a & b\nc")
+
+
+# ── Simpllis ────────────────────────────────────────────────────────────
+class Simpllis:
+    """Mock of the OS edit screen (notes field) and of the notes update, keeping the notes."""
+
+    def __init__(self, notas: dict[str, str], *, sem_campo=(), nao_guarda=(), falha=(), extra=None):
+        self.notas = dict(notas)
+        self.extra = extra or {}
+        self.sem_campo, self.nao_guarda, self.falha = set(sem_campo), set(nao_guarda), set(falha)
+        self.gravacoes: list[tuple[str, str]] = []
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        if req.url.path == movimentos.DETALHE_PATH:
+            mid = str(json.loads(req.content)["id"])
+            if mid in self.falha:
+                return httpx.Response(500, text="erro")
+            campo = "" if mid in self.sem_campo else (
+                '<input type="hidden" id="observacaoMovimento" name="observacao_movimento" '
+                f'value="{html.escape(self.notas.get(mid, ""), quote=True)}">')
+            corpo = f"<html>{self.extra.get(mid, '')}{campo}</html>"
+            return httpx.Response(200, text=corpo, headers={"content-type": "text/html"})
+        if req.url.path == com.OBS_PATH:
+            assert req.headers["content-type"].startswith("application/x-www-form-urlencoded")
+            form = {k: v[0] for k, v in parse_qs(req.content.decode(), keep_blank_values=True).items()}
+            assert set(form) == {"id_movimento", "obs_movimento"}
+            self.gravacoes.append((form["id_movimento"], form["obs_movimento"]))
+            if form["id_movimento"] not in self.nao_guarda:
+                self.notas[form["id_movimento"]] = form["obs_movimento"]
+            return httpx.Response(200, json=[])
+        raise AssertionError(req.url.path)
+
+
+def test_gravar_le_troca_salva_e_confere():
+    s = Simpllis({"30029093": MODELO + " & café"})
+    client = _client(s)
+    assert com.gravar(client, "30029093", BLOCO) is True
+    [(mid, obs)] = s.gravacoes
+    assert mid == "30029093"
+    assert obs == MODELO + " & café\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+    # Already there: reads, does not save again.
+    assert com.gravar(client, "30029093", BLOCO) is False
+    assert len(s.gravacoes) == 1
+
+
+def test_gravar_nao_escreve_por_cima_de_uma_leitura_ruim():
+    s = Simpllis({"1": MODELO, "2": ""}, sem_campo={"1"})
+    client = _client(s)
+    with pytest.raises(com.SimpllisError, match="não achei as observações"):
+        com.gravar(client, "1", BLOCO)
+    # The screen says empty, but this minute's reading had text: refuse.
+    with pytest.raises(com.SimpllisError, match="vieram vazias"):
+        com.gravar(client, "2", BLOCO, da_leitura=MODELO)
+    with pytest.raises(com.SimpllisError, match="fora do formato"):
+        com.gravar(client, "2", "texto solto")
+    assert s.gravacoes == []
+
+
+def test_gravar_confere_que_o_simpllis_guardou():
+    s = Simpllis({"1": MODELO}, nao_guarda={"1"})
+    with pytest.raises(com.SimpllisError, match="não guardou"):
+        com.gravar(_client(s), "1", BLOCO)
+
+
+# ── ciclo ───────────────────────────────────────────────────────────────
+class PrecoCerto:
+    def __init__(self, lote, status_get=200, status_post=200):
+        self.lote, self.status_get, self.status_post = lote, status_get, status_post
+        self.resultados: list = []
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        assert str(req.url) == URL + "/comentarios"
+        assert req.headers["authorization"] == "Bearer " + SEGREDO
+        if req.method == "GET":
+            return httpx.Response(self.status_get, json=self.lote)
+        if self.status_post == 200:
+            self.resultados.extend(json.loads(req.content)["resultados"])
+        return httpx.Response(self.status_post, json={"ok": True})
+
+
+def _os(numero, movimento, bloco=BLOCO, ids=(ID1,), removidos=()):
+    return {"numero": numero, "movimento": movimento, "bloco": bloco, "ids": list(ids),
+            "removidos": list(removidos)}
+
+
+def test_ciclo_grava_e_conta_ao_preco_certo():
+    pc = PrecoCerto({"os": [_os("29093", "30029093"), _os("29100", "30029100", ids=(ID2,))]})
+    s = Simpllis({"30029093": MODELO, "30029100": "x"}, falha={"30029100"})
+    diario: dict = {}
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+                      agora=lambda: 1000.0)
+    assert conta == {"gravadas": 1, "erros": 1, "recolocadas": 0}
+    assert pc.resultados == [
+        {"numero": "29093", "ids": [ID1], "removidos": [], "resultado": "gravada", "movimento": "30029093"},
+        {"numero": "29100", "ids": [ID2], "removidos": [], "resultado": "erro", "erro": "Simpllis respondeu 500"},
+    ]
+    assert diario == {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1000.0}}
+    assert com.carregar_diario() == diario
+    assert com.resumo(conta) == "1 OS com as observações atualizadas no Simpllis; 1 com erro (tento de novo)"
+
+
+def test_ciclo_sem_comentarios_tira_o_bloco_e_esquece_a_os():
+    obs = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco="", ids=(), removidos=(ID1,))]})
+    s = Simpllis({"30029093": obs})
+    diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc))
+    assert s.notas["30029093"] == MODELO
+    assert pc.resultados[0]["resultado"] == "gravada" and pc.resultados[0]["removidos"] == [ID1]
+    assert diario == {}
+
+
+def test_preco_certo_antigo_sem_a_rota():
+    def handler(req):
+        return httpx.Response(404, json={"error": "x"})
+    conta = com.ciclo(URL, SEGREDO, _client(Simpllis({})), {}, {}, transport=httpx.MockTransport(handler))
+    assert conta == {"gravadas": 0, "erros": 0, "recolocadas": 0}
+
+
+def test_recoloca_o_bloco_apagado_por_quem_salvou_a_os_por_cima():
+    pc = PrecoCerto({"os": []})
+    s = Simpllis({"30029093": MODELO})  # someone saved the OS from an old page: block gone
+    diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
+    logs: list = []
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+                      log=logs.append, agora=lambda: 10_000.0)
+    assert conta["recolocadas"] == 1
+    assert com.normal(com.bloco_de(s.notas["30029093"])) == com.normal(BLOCO)
+    assert "recolocados" in logs[-1]
+    assert pc.resultados == []
+    # Erased again a minute later: waits 30 minutes before trying again (no fight with the seller).
+    s.notas["30029093"] = MODELO
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+                      agora=lambda: 10_060.0)
+    assert conta["recolocadas"] == 0 and len(s.gravacoes) == 1
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+                      agora=lambda: 10_000.0 + com.CURA_ESPERA_S + 1)
+    assert conta["recolocadas"] == 1
+    # The reading shows the block in place: nothing to do; OS out of the reading: nothing either.
+    obs = s.notas["30029093"]
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 99_999.0)
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 199_999.0)
+    assert len(s.gravacoes) == 2
+
+
+def test_diario_esquece_os_antigas():
+    pc = PrecoCerto({"os": []})
+    diario = {"1": {"numero": "1", "bloco": BLOCO, "em": 0.0}}
+    com.ciclo(URL, SEGREDO, _client(Simpllis({})), {}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: com.DIARIO_DIAS * 86_400 + 10.0)
+    assert diario == {}
+
+
+def test_login_no_meio_conta_o_que_ja_foi():
+    pc = PrecoCerto({"os": [_os("29093", "30029093"), _os("29100", "30029100", ids=(ID2,))]})
+    s = Simpllis({"30029093": MODELO})
+
+    def handler(req):
+        if req.url.path == movimentos.DETALHE_PATH and json.loads(req.content)["id"] == 30029100:
+            return httpx.Response(200, text='<form><input type="password" name="senha"></form>',
+                                  headers={"content-type": "text/html"})
+        return s(req)
+
+    logs: list = []
+    com.ciclo(URL, SEGREDO, _client(handler), {}, {}, transport=httpx.MockTransport(pc), log=logs.append)
+    assert [r["numero"] for r in pc.resultados] == ["29093"]
+    assert "pediu login" in logs[-1]
+
+
+def test_preco_certo_fora_do_ar_nao_perde_o_que_foi_gravado():
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]}, status_post=503)
+    s = Simpllis({"30029093": MODELO})
+    diario: dict = {}
+    with pytest.raises(com.SimpllisError):
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc))
+    assert "30029093" in diario
+    # Next minute Preço Certo asks again: the notes already have the block, nothing is saved twice.
+    pc.status_post = 200
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc))
+    assert len(s.gravacoes) == 1
+    assert pc.resultados[0]["resultado"] == "gravada"
+
+
+def test_ponte_le_grava_os_comentarios_e_tira_o_bloco_do_defeito():
+    pages, detalhes = _cenario()
+    velho = "bateria estufada\r\n\r\nComentários do técnico:\r\n17/12 09:00 Pedro: velho"
+    for r in pages[""][0]:
+        if r["codigo_movimento"] == 29093:
+            r["observacao"] = velho
+    s = Simpllis({"30029093": velho}, extra={"30029093": detalhes.pop(30029093)})
+    lendo = _simpllis(pages, detalhes)
+
+    def simpllis(req):
+        if req.url.path == com.OBS_PATH:
+            return s(req)
+        if req.url.path == movimentos.DETALHE_PATH and json.loads(req.content)["id"] == 30029093:
+            return s(req)
+        return lendo(req)
+
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    leituras: list = []
+
+    def preco_certo(req):
+        if req.url.path.endswith("/api/assistencia/ponte"):
+            leituras.append(json.loads(req.content))
+            return httpx.Response(200, json={"ok": True})
+        if req.url.path.endswith("/fotos"):
+            return httpx.Response(404, json={"error": "x"})
+        return pc(req)
+
+    logs: list = []
+    estado = ponte.ciclo(ponte.Chave(URL, SEGREDO), {}, log=logs.append,
+                         client_factory=lambda: _client(simpllis), transport=httpx.MockTransport(preco_certo))
+    assert estado == "ok"
+    [os_29093] = [o for o in leituras[0]["os"] if o["numero"] == "29093"]
+    assert os_29093["defeito"] == "bateria estufada"
+    assert "Comentários do técnico" not in json.dumps(leituras[0])
+    assert s.notas["30029093"] == "bateria estufada\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+    assert pc.resultados[0]["resultado"] == "gravada"
+    assert "Comentários: 1 OS com as observações atualizadas" in logs[-1]
+
+
+def test_falha_nos_comentarios_nao_estraga_a_leitura():
+    pages, detalhes = _cenario()
+
+    def preco_certo(req):
+        if req.url.path.endswith("/fotos"):
+            return httpx.Response(404, json={"error": "x"})
+        if req.url.path.endswith("/comentarios"):
+            return httpx.Response(503, json={"error": "x"})
+        return httpx.Response(200, json={"ok": True})
+
+    logs: list = []
+    assert ponte.ciclo(ponte.Chave(URL, SEGREDO), {}, log=logs.append,
+                       client_factory=lambda: _client(_simpllis(pages, detalhes)),
+                       transport=httpx.MockTransport(preco_certo)) == "ok"
+    assert "Comentários: não consegui falar com o Preço Certo" in logs[-1]

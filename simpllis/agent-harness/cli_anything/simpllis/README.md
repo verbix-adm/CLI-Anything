@@ -47,7 +47,8 @@ See `SIMPLLIS.md` for the architecture and the endpoint map.
 `ponte` runs on the store PC (Windows) and sends the service orders to the
 Preço Certo app every minute, authorised by the key the admin generates there
 (Operação → Ponte do Simpllis). Contract `simpllis.assistencia.v1`: Preço Certo
-`docs/ASSISTENCIA.md`. It never changes the OS in Simpllis.
+`docs/ASSISTENCIA.md`. It never changes the OS in Simpllis, except for what
+comes from the Preço Certo Bancada: the photos and the technician's comments.
 
 - **Photos of the OS** (owner's request, 17/12/2026): after each reading the
   bridge asks Preço Certo for the photos taken on the Bancada
@@ -55,10 +56,24 @@ Preço Certo app every minute, authorised by the key the admin generates there
   "Imagens da venda" window does (`POST /v1/movimento/insereFotoMovimento`,
   multipart `id_movimento` + `file`; 422 `limite_tamanho` = the 10 MB of the
   venda are full) and reports back. Photos deleted in Preço Certo are removed
-  with `POST /v1/movimento/removeFotoMovimento` (`id_movimento`, `foto`). This
-  is the only thing the bridge writes in Simpllis. `ponte-fotos.json` in the
-  bridge folder remembers uploads until Preço Certo hears about them, so none
-  goes twice (`core/fotos.py`).
+  with `POST /v1/movimento/removeFotoMovimento` (`id_movimento`, `foto`).
+  `ponte-fotos.json` in the bridge folder remembers uploads until Preço Certo
+  hears about them, so none goes twice (`core/fotos.py`).
+- **Technician's comments** (owner's request, 17/12/2026): the bridge asks
+  Preço Certo which OS have comments that changed
+  (`GET /api/assistencia/ponte/comentarios`), reads the OS notes on the edit
+  screen, swaps only its own block at the end of them ("Comentários do
+  técnico:" and one line per comment, `17/12 14:32 Pedro: texto`), saves the
+  notes like the Simpllis page does on a saved quote or sale
+  (`POST /v1/movimento/atualizaObsMovimento`, form `id_movimento` +
+  `obs_movimento`), reads them back to confirm and reports. The rest of the
+  notes stays as the seller wrote it; the notes print on the customer's quote.
+  It never writes when the edit screen did not bring the notes field.
+  `ponte-comentarios.json` keeps the last block written on each OS, so a save
+  in Simpllis from an old page that erases it is undone (at most every 30
+  minutes per OS). The block is left out of the `defeito` sent to Preço Certo
+  (`core/comentarios.py`). These two are the only things the bridge writes in
+  Simpllis.
 
 - **Install on Windows:** download this folder and double-click
   `windows/instalar-ponte.bat`. It installs Python (winget) and this package,
