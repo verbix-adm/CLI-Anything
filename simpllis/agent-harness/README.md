@@ -67,9 +67,12 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   before it goes again (at once only when the upload never connected), and no
   other photo goes to that sale meanwhile.
 - **One bridge per computer**: `ponte rodar` holds `ponte.lock` in the bridge
-  folder; a second one waits for the first to close (two would upload the same
-  photo twice). The Windows installer closes the old bridge window before
-  opening the new one.
+  folder and writes its process (and its window's) to `ponte.pid`; a second one
+  waits for the first to close (two would upload the same photo twice).
+  `ponte parar` closes the running one by that note (the Windows installer runs
+  it, and closes the old window by title, before opening the new one). The
+  running bridge reads its key again every round, so `ponte ligar` with a new
+  key takes effect without restarting it.
 - **Technician's comments** (owner's request, 17/12/2026): the bridge asks
   Preço Certo which OS have comments that changed
   (`GET /api/assistencia/ponte/comentarios`), reads the OS notes on the edit
@@ -123,4 +126,5 @@ cli-anything-simpllis ponte rodar             # loop, every 60 s (Ctrl+C stops)
 cli-anything-simpllis ponte rodar --uma-vez --sem-navegador
 cli-anything-simpllis --json ponte leitura    # what would be sent, without sending
 cli-anything-simpllis ponte status
+cli-anything-simpllis ponte parar             # closes the bridge running on this computer
 ```

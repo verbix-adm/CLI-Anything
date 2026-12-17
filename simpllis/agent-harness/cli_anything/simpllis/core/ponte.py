@@ -402,6 +402,16 @@ def _comentarios(client: SimpllisClient, chave: Chave, observacoes: dict[str, st
 TRAVA_ESPERA_S = 30.0
 
 
+def arquivo_trava() -> Path:
+    return config.home() / "ponte.lock"
+
+
+def arquivo_pid() -> Path:
+    """The running bridge's process and the one that started it (the Startup window), for
+    ``parar``."""
+    return config.home() / "ponte.pid"
+
+
 def _travar(caminho: Path):
     """Takes the one-bridge-per-computer lock; returns the open file (held while it stays open,
     released by the system when the process ends) or None when another bridge holds it.
@@ -431,20 +441,74 @@ def rodar(*, intervalo: float = INTERVALO_S, abrir_navegador: bool = True, uma_v
     """The bridge loop (Ctrl+C to stop). Only one runs per computer: a second one waits."""
     chave = carregar_chave()
     cache = carregar_cache()
-    caminho = config.home() / "ponte.lock"
+    caminho = arquivo_trava()
     trava = _travar(caminho)
     if trava is None:
         if uma_vez:
             raise PonteErro("Outra ponte já está rodando neste computador; feche ela antes.")
-        log("Outra ponte já está rodando neste computador; espero ela fechar.")
+        log("Outra ponte já está rodando neste computador; espero ela fechar (para trocar agora, "
+            "feche a janela dela ou reinicie o computador).")
         while trava is None:
             time.sleep(TRAVA_ESPERA_S)
             trava = _travar(caminho)
     try:
+        try:
+            arquivo_pid().write_text(f"{os.getpid()} {os.getppid()}\n", encoding="ascii")
+        except OSError:
+            pass
         _rodar(chave, cache, intervalo=intervalo, abrir_navegador=abrir_navegador, uma_vez=uma_vez,
                log=log)
     finally:
+        try:
+            arquivo_pid().unlink()
+        except OSError:
+            pass
         trava.close()
+
+
+def _matar(pid: int, pai: int) -> None:
+    """Closes the bridge's process tree and, when it is a command window (the Startup loop), the
+    window that would open it again."""
+    if os.name == "nt":
+        import subprocess
+
+        subprocess.run(["taskkill", "/F", "/T", "/FI", f"PID eq {pai}", "/FI", "IMAGENAME eq cmd.exe"],
+                       capture_output=True, check=False)
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+    else:
+        import signal
+
+        os.kill(pid, signal.SIGTERM)
+
+
+def parar(*, espera_s: float = 15.0, log: Callable[[str], None] = print) -> bool:
+    """Closes the bridge running on this computer (the installer runs this before opening the new
+    one). False when none was running. Only touches the processes named in ``ponte.pid`` while the
+    lock is held (so a file left by a bridge that died is never used)."""
+    caminho = arquivo_trava()
+    trava = _travar(caminho)
+    if trava is not None:
+        trava.close()
+        return False
+    try:
+        pid, pai = (int(x) for x in arquivo_pid().read_text(encoding="ascii").split()[:2])
+    except (OSError, ValueError):
+        log("Outra ponte está rodando, mas não sei qual: feche a janela dela.")
+        return True
+    proprios = {os.getpid(), os.getppid()}
+    if pid in proprios:
+        return True
+    _matar(pid, 0 if pai in proprios else pai)
+    fim = time.monotonic() + espera_s
+    while time.monotonic() < fim:
+        time.sleep(0.5)
+        trava = _travar(caminho)
+        if trava is not None:
+            trava.close()
+            log("A ponte antiga foi fechada.")
+            return True
+    log("A ponte antiga não fechou; feche a janela dela ou reinicie o computador.")
+    return True
 
 
 def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bool,
@@ -459,6 +523,11 @@ def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bo
     log("Ponte do Simpllis ligada. Deixe esta janela aberta (pode minimizar).")
     while True:
         inicio = time.monotonic()
+        # A key changed with "ponte ligar" (or by the installer) counts from the next round.
+        try:
+            chave = carregar_chave()
+        except PonteErro:
+            pass
         try:
             ciclo(chave, cache, entrar=entrar, log=log, intervalo=intervalo)
         except PonteErro as exc:

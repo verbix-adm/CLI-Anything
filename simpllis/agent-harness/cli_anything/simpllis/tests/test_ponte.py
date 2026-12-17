@@ -209,7 +209,71 @@ def test_so_uma_ponte_por_computador(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         ponte.rodar(abrir_navegador=False, log=logs.append)
     assert rodadas == [1] and esperas == [ponte.TRAVA_ESPERA_S]
-    assert logs[0] == "Outra ponte já está rodando neste computador; espero ela fechar."
+    assert logs[0].startswith("Outra ponte já está rodando neste computador; espero ela fechar")
     trava = ponte._travar(config.home() / "ponte.lock")
     assert trava is not None, "ao parar, a ponte solta a vez"
     trava.close()
+
+
+def test_ponte_anota_o_processo_e_le_a_chave_nova_a_cada_volta(monkeypatch):
+    chaves = [ponte.Chave(URL, SEGREDO), ponte.Chave(URL, "novo" * 16)]
+    monkeypatch.setattr(ponte, "carregar_chave", lambda: chaves[0])
+    usadas: list = []
+    pids: list = []
+
+    def volta(chave, *_a, **_kw):
+        usadas.append(chave.segredo)
+        pids.append(ponte.arquivo_pid().read_text(encoding="ascii").split())
+        if len(usadas) == 1:
+            chaves[0] = chaves[1]  # "ponte ligar" com a chave nova, com a ponte rodando
+            return
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ponte, "ciclo", volta)
+    monkeypatch.setattr(ponte.time, "sleep", lambda _s: None)
+    with pytest.raises(KeyboardInterrupt):
+        ponte.rodar(abrir_navegador=False, log=lambda _m: None)
+    assert usadas == [SEGREDO, "novo" * 16], "a chave trocada vale na volta seguinte"
+    import os
+
+    assert pids[0] == [str(os.getpid()), str(os.getppid())]
+    assert not ponte.arquivo_pid().exists(), "ao parar, a ponte apaga a anotação"
+
+
+def test_parar_fecha_a_ponte_que_esta_rodando(monkeypatch):
+    logs: list = []
+    # Nenhuma rodando: não mexe em nada, nem numa anotação velha.
+    ponte.arquivo_pid().write_text("4242 4243\n", encoding="ascii")
+    mortos: list = []
+    monkeypatch.setattr(ponte, "_matar", lambda pid, pai: mortos.append((pid, pai)))
+    assert ponte.parar(log=logs.append) is False and mortos == []
+    # Uma rodando (segura a vez e anotou o processo): é fechada, e a vez fica livre.
+    outra = ponte._travar(ponte.arquivo_trava())
+
+    def matar(pid, pai):
+        mortos.append((pid, pai))
+        outra.close()
+
+    monkeypatch.setattr(ponte, "_matar", matar)
+    monkeypatch.setattr(ponte.time, "sleep", lambda _s: None)
+    assert ponte.parar(log=logs.append) is True
+    assert mortos == [(4242, 4243)] and logs[-1] == "A ponte antiga foi fechada."
+    # A anotação aponta para quem está parando (ou a janela dele): não fecha a si mesmo.
+    import os
+
+    outra = ponte._travar(ponte.arquivo_trava())
+    mortos.clear()
+    ponte.arquivo_pid().write_text(f"4242 {os.getppid()}\n", encoding="ascii")
+    ponte.parar(log=logs.append)
+    assert mortos == [(4242, 0)]
+    outra = ponte._travar(ponte.arquivo_trava())
+    mortos.clear()
+    ponte.arquivo_pid().write_text(f"{os.getpid()} 1\n", encoding="ascii")
+    assert ponte.parar(log=logs.append) is True and mortos == []
+    # Sem anotação: diz para fechar a janela.
+    ponte.arquivo_pid().unlink()
+    assert ponte.parar(log=logs.append) is True
+    assert "feche a janela dela" in logs[-1]
+    outra.close()
+    r = CliRunner().invoke(cli, ["ponte", "parar"])
+    assert r.exit_code == 0 and "Nenhuma ponte rodando." in r.output

@@ -354,6 +354,16 @@ def ponte_rodar(intervalo: float, uma_vez: bool, sem_navegador: bool) -> None:
         click.echo("Ponte parada.")
 
 
+@ponte_group.command("parar")
+def ponte_parar() -> None:
+    """Fecha a ponte que está rodando neste computador (o instalador usa antes de abrir a nova)."""
+    rodando = ponte.parar(log=lambda msg: None if _state["json"] else click.echo(msg))
+    if _state["json"]:
+        _out({"ok": True, "rodando": rodando})
+    elif not rodando:
+        click.echo("Nenhuma ponte rodando.")
+
+
 @ponte_group.command("leitura")
 @click.option("--dias", type=int, default=ponte.JANELA_DIAS, show_default=True)
 def ponte_leitura(dias: int) -> None:
@@ -382,7 +392,7 @@ def repl() -> None:
         "auth import-cookies": "usa a sessão de um navegador logado",
         "os list [--abertas] [--dias N] | os show N": "ordens de serviço",
         "vendas resumo [--dia AAAA-MM-DD]": "total vendido",
-        "ponte ligar|status|entrar|rodar|leitura": "ponte para o Preço Certo",
+        "ponte ligar|status|entrar|rodar|parar|leitura": "ponte para o Preço Certo",
         "raw GET /caminho": "chamada direta",
         "endpoints show|set": "mapa de endpoints",
         "exit": "sair",
