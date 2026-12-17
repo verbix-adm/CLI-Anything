@@ -509,6 +509,70 @@ def test_linha_da_ponte_que_o_vendedor_mudou_fica_como_ele_deixou():
     assert s.notas["30029093"] == "Pix\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\n" + mudada
 
 
+def test_linhas_da_ponte_juntadas_pelo_vendedor_continuam_da_ponte():
+    """A Backspace at the start of a comment line (or of the first one, onto the header) joins them:
+    each part is still the bridge's, never the seller's ``defeito``, and the rewrite puts the block
+    back once, with nothing printed twice."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    for juntas in ([com.CABECALHO, l1 + l2], [com.CABECALHO + l1, l2], [com.CABECALHO + " " + l1 + " " + l2]):
+        notas = "Pix\r\n\r\n" + "\r\n".join(juntas)
+        assert com.sem_bloco(notas, K, BLOCO) == "Pix", juntas
+        assert com.linhas_presentes(notas, K, BLOCO) == sorted(K)
+        pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+        s = Simpllis({"30029093": notas})
+        diario: dict = {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 900.0}}
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+        assert pc.resultados[0]["resultado"] == "gravada"
+        assert s.notas["30029093"] == "Pix\r\n\r\n" + BLOCO.replace("\n", "\r\n"), juntas
+
+
+def test_apagado_cortado_nas_observacoes_ainda_conta_como_la():
+    """A deleted comment cut short in the notes is still there to come out: it counts as there, so
+    Preço Certo keeps it on the Bancada (and the bridge takes it out once it can)."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    corte = com.prefixo(l2) + "tes"
+    notas = "garantia 90 dias 👍\r\n\r\n" + "\r\n".join([com.CABECALHO, l1, corte])
+    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco=com.CABECALHO + "\n" + l1, removidos=(ID2,),
+                                conhecidas=[l2])]})
+    s = Simpllis({"30029093": notas})
+    diario: dict = {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 900.0}}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    [r] = pc.resultados
+    assert r["motivo"] == "texto_do_vendedor" and s.gravacoes == []
+    assert r["linhas"] == sorted(K)
+    s.notas["30029093"] = s.notas["30029093"].replace(" 👍", "")
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["resultado"] == "gravada"
+    assert s.notas["30029093"] == "garantia 90 dias\r\n\r\n" + com.CABECALHO + "\r\n" + l1
+
+
+def test_bloco_de_antes_da_gravacao_sem_conferir_nao_e_texto_inteiro():
+    """``sem_conferir["antes"]`` is what was read (maybe a line Simpllis cut): it never counts as a
+    comment's full text, so a cut line still does not count as there, and the seller's words after
+    the whole comment are split off at the whole comment."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    corte = com.prefixo(l2) + "tes"
+    notas = "pix\r\n\r\n" + "\r\n".join([com.CABECALHO, l1, corte])
+    s = Simpllis({"1": notas})
+
+    def recusa(req):
+        if req.url.path == com.OBS_PATH:
+            return httpx.Response(422, text="erro")
+        return s(req)
+
+    sem_conferir = {"vendedor": ["pix", "pix"], "antes": com.normal("\n".join([com.CABECALHO, l1, corte])),
+                    "mandado": com.normal(BLOCO), "enviado": com.normal("pix\n\n" + BLOCO)}
+    visto: dict = {}
+    with pytest.raises(com.SimpllisHTTPError):
+        com.gravar(_client(recusa), "1", BLOCO, set(K), visto=visto, sem_conferir=sem_conferir)
+    assert visto["linhas"] == [com.prefixo(l1)]
+    # Even a cut known as a full text: the split is at the longest one, every time.
+    notas = "Pix\r\n\r\n" + "\r\n".join([com.CABECALHO, l1, l2 + " - cliente ok"])
+    assert com.trocar_bloco(notas, BLOCO, set(K), l2[:-len(" Face ID")]) == (
+        "Pix\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\n - cliente ok")
+
+
 def test_gravacao_recusada_numa_os_do_diario_guarda_o_bloco_de_antes():
     """A refused save on an OS the journal already has: the journal keeps the block written before
     (the reading goes on comparing with it) and drops what was to be checked."""

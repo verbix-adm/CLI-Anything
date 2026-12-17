@@ -24,7 +24,8 @@ stays, in its order; the block goes back where its header was. A line of the
 bridge's the seller wrote on is theirs too: words typed after the whole comment
 (no Enter at the end of the notes) stay, on their own line right after the
 block when it is rewritten; a comment line changed some other way stays as it
-is, and the comment is written again in the block. The seller's
+is, and the comment is written again in the block. Lines the seller joined (a
+Backspace at the start of one) are each still the bridge's. The seller's
 text is never re-sent when it has characters a save could cut (``<``, ``>``,
 emoji), and the notes are read back after the save and must be exactly what
 was sent.
@@ -99,17 +100,20 @@ def prefixos(*textos: str) -> set[str]:
     return {p for t in textos for linha in _linhas(t) if (p := prefixo(linha))}
 
 
-def linhas_presentes(obs: str, conhecidos: set[str], inteiras: str = "") -> list[str]:
-    """The starts of the bridge's lines (``conhecidos``) that are in these notes now. A line of
-    ``inteiras`` (comment lines known in full) counts only when it is whole: one cut short (a save
-    Simpllis cut by length) is not there for the customer, so it is sent again (see ``_da_ponte``)."""
-    cheias = _cheias(inteiras)
+def linhas_presentes(obs: str, conhecidos: set[str], vivas: str = "", inteiras: str = "") -> list[str]:
+    """The starts of the bridge's lines (``conhecidos``) that are in these notes now (which part of a
+    line is the bridge's: ``_da_ponte``, with the comment lines known in full in ``vivas`` and
+    ``inteiras``). A live comment (``vivas``) counts only when whole: one cut short (a save Simpllis
+    cut by length) is not there for the customer, so it is sent again. Any other counts while
+    anything of it is there: a deleted one still has to come out."""
+    so_vivas = _cheias(vivas)
+    cheias = _cheias(vivas, inteiras)
     presentes = set()
     for linha in _linhas(obs):
-        nossa = _da_ponte(linha, conhecidos, cheias)[0]
-        p = prefixo(nossa) if nossa is not None else None
-        if p and (p not in cheias or _inteira(nossa) in cheias[p]):
-            presentes.add(p)
+        for nossa in _da_ponte(linha, conhecidos, cheias)[0]:
+            p = prefixo(nossa)
+            if p and (p not in so_vivas or _inteira(nossa) in so_vivas[p]):
+                presentes.add(p)
     return sorted(presentes)[:MAX_LINHAS]
 
 
@@ -128,17 +132,34 @@ def _cheias(*textos: str) -> dict[str, set[str]]:
 
 
 def _da_ponte(linha: str, conhecidos: set[str], cheias: dict[str, set[str]]
-              ) -> tuple[str | None, str | None]:
-    """This line's part that is the bridge's, and its part that is the seller's (either may be None).
+              ) -> tuple[list[str], str | None]:
+    """This line's parts that are the bridge's, in order, and its part that is the seller's (or None).
 
     The header, and a line that starts like one the bridge wrote, are the bridge's; but when the
     comment's full text is known (``cheias``), the seller may have written on it. Words after the
     whole comment (typed at the end of the notes, with no Enter) are the seller's; a line changed
     some other way is all the seller's (it stays, and the comment is written again in the block).
-    A line that is the start of the comment (a save Simpllis cut short) is still the bridge's.
+    A line that is the start of the comment (a save Simpllis cut short) is still the bridge's. Lines
+    the seller joined (a Backspace at the start of a comment line) are each still the bridge's.
     """
+    partes: list[str] = []
+    resto: str | None = linha
+    while resto is not None:
+        nossa, dele = _parte_da_ponte(resto.lstrip() if partes else resto, conhecidos, cheias)
+        if nossa is None:
+            break
+        partes.append(nossa)
+        resto = dele
+    return partes, resto
+
+
+def _parte_da_ponte(linha: str, conhecidos: set[str], cheias: dict[str, set[str]]
+                    ) -> tuple[str | None, str | None]:
+    """The bridge's part at the start of this line (header or one comment) and what follows it."""
     if linha.strip() == CABECALHO:
         return linha, None
+    if linha.startswith(CABECALHO):
+        return CABECALHO, linha[len(CABECALHO):]
     p = prefixo(linha)
     if p is None or p not in conhecidos:
         return None, linha
@@ -148,7 +169,7 @@ def _da_ponte(linha: str, conhecidos: set[str], cheias: dict[str, set[str]]
     u = _inteira(linha)
     if any(f.startswith(u) for f in inteiras):
         return linha, None
-    for f in inteiras:
+    for f in sorted(inteiras, key=len, reverse=True):
         if u.startswith(f):
             for k in range(len(f), len(linha) + 1):
                 if html.unescape(linha[:k]) == f:
@@ -175,8 +196,8 @@ def _separar(obs: str, conhecidos: set[str] | None = None, inteiras: str = ""
         cheias = _cheias(inteiras)
         atual: list[str] | None = None
         for linha in linhas:
-            nossa, dele = _da_ponte(linha, conhecidos, cheias)
-            if nossa is not None:
+            nossas, dele = _da_ponte(linha, conhecidos, cheias)
+            for nossa in nossas:
                 if onde is None:
                     onde = len(fora)
                 if atual is None:
@@ -330,31 +351,32 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     if not bloco_valido(bloco):
         raise SimpllisError("comentários fora do formato")
     conhecidos = conhecidos | prefixos(bloco)
-    inteiras = "\n".join([bloco, inteiras])
     if sem_conferir is not None:
         conhecidos |= prefixos(sem_conferir["antes"], sem_conferir["mandado"])
-        inteiras = "\n".join([inteiras, sem_conferir["antes"], sem_conferir["mandado"]])
+        # ``mandado`` was a block Preço Certo sent (whole comments); ``antes`` was read (maybe cut).
+        inteiras = "\n".join([inteiras, sem_conferir["mandado"]])
+    todas = "\n".join([bloco, inteiras])
     atual = ler_observacao(client, movimento, tem_texto)
     if visto is not None:
-        visto["linhas"] = linhas_presentes(atual, conhecidos, inteiras)
+        visto["linhas"] = linhas_presentes(atual, conhecidos, bloco, inteiras)
     novo = trocar_bloco(atual, bloco, conhecidos, inteiras)
-    vendedor = normal(sem_bloco(atual, conhecidos, inteiras))
+    vendedor = normal(sem_bloco(atual, conhecidos, todas))
     if travada is not None and vendedor == travada:
         raise TextoMudou("o Simpllis mudou o texto do vendedor numa gravação; não gravo mais nesta OS "
                          "até alguém mexer nas observações", travada)
     if sem_conferir is not None and vendedor not in sem_conferir["vendedor"]:
         antes = sem_conferir["antes"]
-        if not (antes and antes != sem_conferir["mandado"] and normal(bloco_de(atual, conhecidos, inteiras)) == antes
+        if not (antes and antes != sem_conferir["mandado"] and normal(bloco_de(atual, conhecidos, todas)) == antes
                 and not sem_conferir["enviado"].startswith(normal(atual))):
             raise TextoMudou("o texto do vendedor mudou numa gravação que não consegui conferir; não "
                              "gravo mais nesta OS até alguém mexer nas observações", vendedor)
     if normal(novo) == normal(atual):
         return False
-    if ARRISCADO.search(sem_bloco(atual, conhecidos, inteiras)):
+    if ARRISCADO.search(sem_bloco(atual, conhecidos, todas)):
         raise TextoDoVendedor("as observações do vendedor têm < > ou emoji; não mexi para não cortar o texto")
-    indo = {"vendedor": [vendedor, normal(sem_bloco(novo, conhecidos, inteiras))],
-            "antes": normal(bloco_de(atual, conhecidos, inteiras)),
-            "mandado": normal(bloco_de(novo, conhecidos, inteiras)),
+    indo = {"vendedor": [vendedor, normal(sem_bloco(novo, conhecidos, todas))],
+            "antes": normal(bloco_de(atual, conhecidos, todas)),
+            "mandado": normal(bloco_de(novo, conhecidos, todas)),
             "enviado": normal(novo)}
     if visto is not None:
         visto.pop("linhas", None)
@@ -368,7 +390,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
         if isinstance(exc, AuthRequired) or 400 <= exc.status < 500:
             if visto is not None:
                 visto.pop("sem_conferir", None)
-                visto["linhas"] = linhas_presentes(atual, conhecidos, inteiras)
+                visto["linhas"] = linhas_presentes(atual, conhecidos, bloco, inteiras)
             if vai:
                 vai(None)
         raise
@@ -377,11 +399,11 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     # Empty notes are right when the block was all there was and it came out.
     lido = ler_observacao(client, movimento, bool(normal(novo)))
     if visto is not None:
-        visto["linhas"] = linhas_presentes(lido, conhecidos, inteiras)
+        visto["linhas"] = linhas_presentes(lido, conhecidos, bloco, inteiras)
         visto.pop("sem_conferir", None)
     if normal(lido) != normal(novo):
-        vendedor = normal(sem_bloco(lido, conhecidos, inteiras))
-        if vendedor != normal(sem_bloco(novo, conhecidos, inteiras)):
+        vendedor = normal(sem_bloco(lido, conhecidos, todas))
+        if vendedor != normal(sem_bloco(novo, conhecidos, todas)):
             # Writing again would change it once more (and a later round would take it as right).
             raise TextoMudou("o Simpllis mudou o texto do vendedor ao gravar; parei de gravar nesta OS",
                              vendedor)

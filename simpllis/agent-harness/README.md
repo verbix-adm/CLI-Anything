@@ -91,7 +91,9 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   of the notes, which go on their own line right after the block, and a
   comment line the seller changed some other way, the comment going again in
   the block; this needs the comment's full text, which the bridge has for the
-  live and deleted comments Preço Certo sends and its last block written). It never writes when the
+  live and deleted comments Preço Certo sends and its last block written; lines
+  the seller joined, with a Backspace at the start of one, are each still the
+  bridge's). It never writes when the
   edit screen did not bring the notes field, when the notes came back empty
   but should have text, or when the seller's text has `<`, `>` or an emoji
   outside the basic Unicode plane, like 👍 (a save could cut it there; the
@@ -112,8 +114,10 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   before, not empty and not the one sent, and are not a cut of the notes
   sent (the save did not go: the change is someone else's, and the bridge
   just writes). A failed write
-  also reports which of its lines the notes had (`linhas`; a line Simpllis
-  cut short does not count, so it is sent again), but only when the
+  also reports which of its lines the notes had (`linhas`; a live comment's
+  line Simpllis cut short does not count, so it is sent again, while a deleted
+  comment's counts as long as anything of it is there, since it still has to
+  come out), but only when the
   notes were read after the save (or nothing was saved).
   `ponte-comentarios.json` keeps the last block written on each OS (on a
   first save not yet confirmed, the one being sent, left out of what
