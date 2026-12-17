@@ -24,8 +24,11 @@ stays, in its order; the block goes back where its header was. A line of the
 bridge's the seller wrote on is theirs too: words typed after the whole comment
 (no Enter at the end of the notes) stay, on their own line right after the
 block when it is rewritten; a comment line changed some other way stays as it
-is, and the comment is written again in the block. Lines the seller joined (a
-Backspace at the start of one) are each still the bridge's. The seller's
+is, and the comment is written again in the block. Comment lines the seller
+joined to each other (a Backspace at the start of one) are each still the
+bridge's; one joined onto a seller's line makes that line theirs. The journal
+keeps the comment lines Preço Certo sent in full, so the reading decides the
+same way the write does. The seller's
 text is never re-sent when it has characters a save could cut (``<``, ``>``,
 emoji), and the notes are read back after the save and must be exactly what
 was sent.
@@ -139,8 +142,9 @@ def _da_ponte(linha: str, conhecidos: set[str], cheias: dict[str, set[str]]
     comment's full text is known (``cheias``), the seller may have written on it. Words after the
     whole comment (typed at the end of the notes, with no Enter) are the seller's; a line changed
     some other way is all the seller's (it stays, and the comment is written again in the block).
-    A line that is the start of the comment (a save Simpllis cut short) is still the bridge's. Lines
-    the seller joined (a Backspace at the start of a comment line) are each still the bridge's.
+    A line that is the start of the comment (a save Simpllis cut short) is still the bridge's. Comment
+    lines the seller joined to each other or to the header (a Backspace at the start of one) are
+    each still the bridge's; one joined onto a seller's line makes that line theirs.
     """
     partes: list[str] = []
     resto: str | None = linha
@@ -469,8 +473,24 @@ def conhecidos_do_diario(d: dict[str, Any] | None) -> set[str]:
         {str(x) for x in antigos} if isinstance(antigos, list) else set())
 
 
+def inteiras_do_diario(d: dict[str, Any] | None) -> str:
+    """The comment lines the bridge knows in full on this OS (the journal's block and the others
+    Preço Certo sent, deleted ones too): every reading decides what the seller wrote on one of them
+    (``_da_ponte``) the same way the write did."""
+    if not d:
+        return ""
+    outras = d.get("inteiras")
+    return "\n".join([str(d.get("bloco") or ""),
+                      *([x for x in outras if isinstance(x, str)] if isinstance(outras, list) else [])])
+
+
+def _guardar_inteiras(d: dict[str, Any], texto: str) -> None:
+    d["inteiras"] = sorted({linha for linha in _linhas(texto + "\n" + inteiras_do_diario(d))
+                            if prefixo(linha)})[-DIARIO_PREFIXOS:]
+
+
 def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloco: str,
-            conhecidos: set[str], agora: float, escreveu: bool = True) -> None:
+            conhecidos: set[str], agora: float, escreveu: bool = True, inteiras: str = "") -> None:
     """The block now on the OS (for an OS not yet in the journal, also the one a save is about to
     send: ``pendente`` then keeps the reading off it). An empty one stays noted too: a save that
     brings back an old block is then cleaned up. When Preço Certo was last told of a change (``conferida``) stays, so it
@@ -479,6 +499,7 @@ def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloc
     antes = diario.get(movimento) or {}
     todos = sorted(conhecidos | conhecidos_do_diario(antes))[-DIARIO_PREFIXOS:]
     d: dict[str, Any] = {"numero": numero, "bloco": bloco, "prefixos": todos, "em": agora}
+    _guardar_inteiras(d, inteiras + "\n" + inteiras_do_diario(antes))
     if antes.get("conferida"):
         d["conferida"] = antes["conferida"]
     if not escreveu and isinstance(antes.get("travada"), str):
@@ -529,16 +550,17 @@ def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vis
         if movimento in vistas or movimento not in observacoes or d.get("pendente"):
             continue
         conhecidos = conhecidos_do_diario(d)
+        inteiras = inteiras_do_diario(d)
         # The reading's notes come from the sales list (maybe with HTML entities): only a block
         # really missing or different counts; the write itself compares exactly.
-        lido = html.unescape(bloco_de(observacoes[movimento], conhecidos, d["bloco"]))
+        lido = html.unescape(bloco_de(observacoes[movimento], conhecidos, inteiras))
         if normal(lido) == normal(html.unescape(d["bloco"])) or normal(lido) == d.get("contado"):
             continue
         if agora - float(d.get("conferida") or 0) < CURA_ESPERA_S:
             continue
         marcas.append((movimento, agora, normal(lido)))
         linhas.append({"resultado": "conferida", "numero": d["numero"], "movimento": movimento,
-                       "linhas": linhas_presentes(observacoes[movimento], conhecidos, d["bloco"])})
+                       "linhas": linhas_presentes(observacoes[movimento], conhecidos, d["bloco"], inteiras)})
         log(f"Os comentários da OS {d['numero']} mudaram nas observações (a OS foi salva por cima); "
             "aviso o Preço Certo.")
     return linhas, marcas
@@ -585,16 +607,17 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
             # Lines Preço Certo may have had written here (deleted comments) and the journal's.
             conhecidas = [str(x) for x in item.get("conhecidas") or []]
             conhecidos = prefixos(*conhecidas) | conhecidos_do_diario(diario.get(movimento))
-            # Comment lines known in full: what the seller wrote on one of them is theirs.
-            inteiras = "\n".join([*conhecidas, str((diario.get(movimento) or {}).get("bloco") or "")])
+            # Comment lines known in full: what the seller wrote on one of them is theirs. The
+            # journal keeps them, so the reading decides the same way.
+            inteiras = "\n".join([*conhecidas, inteiras_do_diario(diario.get(movimento))])
             tem_texto = bool(item.get("observacao")) or bool((observacoes.get(movimento) or "").strip())
             visto: dict[str, Any] = {}
 
             def anotar(movimento: str = movimento, numero: str = numero, bloco: str = bloco,
                        conhecidos: set[str] = conhecidos, escreveu: bool = True,
-                       visto: dict[str, Any] = visto) -> None:
+                       visto: dict[str, Any] = visto, inteiras: str = inteiras) -> None:
                 _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora(),
-                        escreveu)
+                        escreveu, inteiras)
                 if "sem_conferir" in visto:
                     # The save went, not yet read back: the next reading still checks it.
                     diario[movimento].update(pendente=True, sem_conferir=visto["sem_conferir"])
@@ -603,7 +626,8 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
             criada: list[bool] = []
 
             def vai(indo: dict[str, Any] | None, movimento: str = movimento, numero: str = numero,
-                    bloco: str = bloco, conhecidos: set[str] = conhecidos, criada: list[bool] = criada) -> None:
+                    bloco: str = bloco, conhecidos: set[str] = conhecidos, criada: list[bool] = criada,
+                    inteiras: str = inteiras) -> None:
                 if indo is None:
                     if criada:
                         # Simpllis surely refused the first save on this OS: nothing of it is there.
@@ -618,10 +642,11 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                 todos = conhecidos | prefixos(bloco)
                 if movimento not in diario:
                     criada.append(True)
-                    _anotar(diario, movimento, numero, bloco, todos, agora())
+                    _anotar(diario, movimento, numero, bloco, todos, agora(), inteiras=inteiras)
                 else:
                     d = diario[movimento]
                     d["prefixos"] = sorted(todos | conhecidos_do_diario(d))[-DIARIO_PREFIXOS:]
+                    _guardar_inteiras(d, bloco + "\n" + inteiras)
                 diario[movimento].update(pendente=True, sem_conferir=indo, em=agora())
                 salvar(diario)
 

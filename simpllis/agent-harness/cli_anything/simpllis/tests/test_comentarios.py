@@ -573,6 +573,45 @@ def test_bloco_de_antes_da_gravacao_sem_conferir_nao_e_texto_inteiro():
         "Pix\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\n - cliente ok")
 
 
+def test_linha_mudada_de_um_comentario_apagado_continua_do_vendedor_na_leitura():
+    """A comment line the seller changed stays theirs after that comment is deleted: the journal
+    keeps the comment lines Preço Certo sent in full, so the reading decides like the write did
+    (no ``conferida`` every 30 minutes bringing the deleted comment back), and the line stays in
+    the seller's ``defeito``."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    mudada = l2.replace("testar Face ID", "testar o Face ID do cliente")
+    so_l1 = com.CABECALHO + "\n" + l1
+    s = Simpllis({"30029093": "Pix\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\n" + mudada})
+    diario: dict = {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 900.0}}
+    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco=so_l1, removidos=(ID2,), conhecidas=[l2])]})
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 10_000.0)
+    assert pc.resultados[0]["resultado"] == "gravada"
+    assert s.notas["30029093"] == "Pix\r\n\r\n" + so_l1.replace("\n", "\r\n") + "\r\n" + mudada
+    d = diario["30029093"]
+    assert com.sem_bloco(s.notas["30029093"], com.conhecidos_do_diario(d), com.inteiras_do_diario(d)) == (
+        "Pix\n\n" + mudada)
+    pc.lote = {"os": []}
+    for volta in range(1, 4):
+        pc.resultados.clear()
+        com.ciclo(URL, SEGREDO, _client(s), {"30029093": s.notas["30029093"]}, diario,
+                  transport=httpx.MockTransport(pc), log=lambda _: None, agora=lambda v=volta: 10_000.0 + v * 31 * 60)
+        assert pc.resultados == []
+
+
+def test_comentario_juntado_na_linha_do_vendedor_vira_dele():
+    """A Backspace at the start of a comment line right below a seller's line joins it onto theirs:
+    that line is the seller's now (as a comment line they changed), stays as they left it, and the
+    comment goes again in the block."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    notas = "\r\n".join(["Pix", "", com.CABECALHO, l1, "cliente aprovou" + l2])
+    assert com.sem_bloco(notas, K, BLOCO) == "Pix\n\ncliente aprovou" + l2
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": notas})
+    diario: dict = {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 900.0}}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    assert s.notas["30029093"] == "\r\n".join(["Pix", "", com.CABECALHO, l1, l2, "cliente aprovou" + l2])
+
+
 def test_gravacao_recusada_numa_os_do_diario_guarda_o_bloco_de_antes():
     """A refused save on an OS the journal already has: the journal keeps the block written before
     (the reading goes on comparing with it) and drops what was to be checked."""
@@ -812,7 +851,8 @@ def test_ciclo_grava_e_conta_ao_preco_certo():
         {"numero": "29093", "ids": [ID1], "removidos": [], "resultado": "gravada", "movimento": "30029093"},
         {"numero": "29100", "ids": [ID2], "removidos": [], "resultado": "erro", "erro": "Simpllis respondeu 500"},
     ]
-    assert diario == {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 1000.0}}
+    assert diario == {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 1000.0,
+                                   "inteiras": sorted(BLOCO.split("\n")[1:])}}
     assert com.carregar_diario() == diario
     assert com.resumo(conta) == "1 OS com as observações atualizadas no Simpllis; 1 com erro (tento de novo)"
 

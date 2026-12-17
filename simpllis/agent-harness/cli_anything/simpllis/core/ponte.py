@@ -155,8 +155,9 @@ def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str,
     """One OS in the bridge format (never the device passcode: parsing drops it).
 
     ``conhecidos``: starts of the comment lines the bridge wrote on this OS (its journal), so a line
-    the seller typed in the same shape stays in ``defeito``; ``inteiras``, the journal's block, so
-    what the seller wrote on one of the bridge's lines stays too.
+    the seller typed in the same shape stays in ``defeito``; ``inteiras``, the comment lines it knows
+    in full (``comentarios.inteiras_do_diario``), so what the seller wrote on one of the bridge's
+    lines stays too.
     """
     os_ = ordens.montar(client, record, det, cache)
     status = mov.status_nome(record)
@@ -241,7 +242,7 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
         d = (diario_comentarios or {}).get(chave)
         vistos[chave] = os_da_leitura(client, r, det, cache,
                                       comentarios.conhecidos_do_diario(d) if d else None,
-                                      str(d.get("bloco") or "") if d else "")
+                                      comentarios.inteiras_do_diario(d))
         if observacoes is not None:
             observacoes[chave] = str(r.get("observacao") or "")
     _poda_cache(cache, {str(r.get("id_movimento")) for r in registros})

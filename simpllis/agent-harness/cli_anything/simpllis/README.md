@@ -91,9 +91,10 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   of the notes, which go on their own line right after the block, and a
   comment line the seller changed some other way, the comment going again in
   the block; this needs the comment's full text, which the bridge has for the
-  live and deleted comments Preço Certo sends and its last block written; lines
-  the seller joined, with a Backspace at the start of one, are each still the
-  bridge's). It never writes when the
+  live and deleted comments Preço Certo sends, kept in `ponte-comentarios.json`
+  so the reading decides the same way; comment lines the seller joined to each
+  other, with a Backspace at the start of one, are each still the bridge's,
+  while one joined onto a seller's line makes that line theirs). It never writes when the
   edit screen did not bring the notes field, when the notes came back empty
   but should have text, or when the seller's text has `<`, `>` or an emoji
   outside the basic Unicode plane, like 👍 (a save could cut it there; the
