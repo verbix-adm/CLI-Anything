@@ -257,14 +257,15 @@ def test_gravacao_sem_conferir_que_mudou_o_texto_trava_na_volta_seguinte():
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
     [r] = pc.resultados
     assert r["resultado"] == "erro" and "motivo" not in r and "linhas" not in r
-    assert diario["30029093"]["vendedor"] == ["Pix & cartão", "Pix & cartão"]
+    assert diario["30029093"]["sem_conferir"] == {"vendedor": ["Pix & cartão", "Pix & cartão"],
+                                                  "linhas": sorted(K)}
     assert diario["30029093"]["pendente"] is True and "travada" not in diario["30029093"]
     s.cai_depois.clear()
     pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
     [r] = pc.resultados
     assert r["resultado"] == "erro" and r["motivo"] == "texto_mudou" and r["linhas"] == sorted(K)
-    assert diario["30029093"]["travada"] == "Pix &amp; cartão" and "vendedor" not in diario["30029093"]
+    assert diario["30029093"]["travada"] == "Pix &amp; cartão" and "sem_conferir" not in diario["30029093"]
     assert len(s.gravacoes) == 1
     # Still locked the round after (no write, same reason), until someone edits the notes.
     pc.resultados.clear()
@@ -279,12 +280,12 @@ def test_gravacao_sem_conferir_que_deu_certo_ou_nao_foi_segue_normal():
     s = Simpllis({"30029093": "Pix & cartão"}, cai_depois={"30029093"})
     diario: dict = {}
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
-    assert pc.resultados[0]["resultado"] == "erro" and "vendedor" in diario["30029093"]
+    assert pc.resultados[0]["resultado"] == "erro" and "sem_conferir" in diario["30029093"]
     s.cai_depois.clear()
     pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
     assert pc.resultados[0]["resultado"] == "gravada" and len(s.gravacoes) == 1
-    assert "vendedor" not in diario["30029093"] and "pendente" not in diario["30029093"]
+    assert "sem_conferir" not in diario["30029093"] and "pendente" not in diario["30029093"]
     # The save did not go (Simpllis kept the old notes) and the read-back failed: written again.
     pc = PrecoCerto({"os": [_os("29100", "30029100")]})
     s = Simpllis({"30029100": "Pix & cartão"}, nao_guarda={"30029100"}, cai_depois={"30029100"})
@@ -313,7 +314,7 @@ def test_primeira_gravacao_sem_resposta_tambem_e_conferida():
               agora=lambda: 1000.0)
     assert pc.resultados[0]["resultado"] == "erro" and len(s.gravacoes) == 1
     assert diario["30029093"]["pendente"] is True
-    assert diario["30029093"]["vendedor"] == ["Pix & cartão", "Pix & cartão"]
+    assert diario["30029093"]["sem_conferir"]["vendedor"] == ["Pix & cartão", "Pix & cartão"]
     pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
     assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
@@ -337,9 +338,59 @@ def test_login_entre_a_gravacao_e_a_leitura_tambem_e_conferido():
     com.ciclo(URL, SEGREDO, _client(login_depois), {}, diario, transport=httpx.MockTransport(pc),
               log=logs.append, agora=lambda: 1000.0)
     assert "pediu login" in logs[-1] and pc.resultados == []
-    assert diario["30029100"]["pendente"] is True and "vendedor" in diario["30029100"]
+    assert diario["30029100"]["pendente"] is True and "sem_conferir" in diario["30029100"]
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
     assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
+
+
+def test_gravacao_que_parou_no_meio_por_qualquer_motivo_tambem_e_conferida():
+    """The save went, but something unexpected stopped the round before the read-back (here the
+    answer to the save was not JSON; the process could also have been closed): what to check was
+    noted before the save, so the next round still sees the changed seller's text."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix & cartão"}, escapa=True)
+
+    def resposta_quebrada(req):
+        resp = s(req)
+        if req.url.path == com.OBS_PATH:
+            return httpx.Response(200, text="Notice: x []", headers={"content-type": "application/json"})
+        return resp
+
+    diario: dict = {}
+    with pytest.raises(ValueError):
+        com.ciclo(URL, SEGREDO, _client(resposta_quebrada), {}, diario, transport=httpx.MockTransport(pc),
+                  agora=lambda: 1000.0)
+    assert len(s.gravacoes) == 1 and diario["30029093"]["pendente"] is True
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
+
+
+def test_gravacao_que_nao_foi_nao_trava_quando_o_vendedor_mexe():
+    """The save did not go (Simpllis asked for login, or kept failing) and the seller edited the
+    notes meanwhile: the bridge's new lines are not there, so the change is the seller's, and the
+    bridge just writes."""
+    for nao_foi in (401, 500):
+        pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+        s = Simpllis({"30029093": "Pix"})
+
+        def recusa(req, nao_foi=nao_foi):
+            if req.url.path == com.OBS_PATH:
+                return httpx.Response(nao_foi, text="erro")
+            return s(req)
+
+        diario: dict = {}
+        try:
+            com.ciclo(URL, SEGREDO, _client(recusa), {}, diario, transport=httpx.MockTransport(pc),
+                      agora=lambda: 1000.0)
+        except com.SimpllisError:
+            pass
+        assert "sem_conferir" in diario["30029093"], nao_foi
+        s.notas["30029093"] = "Pix\r\nPago 17/12"
+        pc.resultados.clear()
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+        assert pc.resultados[0]["resultado"] == "gravada", nao_foi
+        assert s.notas["30029093"] == "Pix\r\nPago 17/12\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+        assert "sem_conferir" not in diario["30029093"] and "travada" not in diario["30029093"]
 
 
 def test_os_travada_que_continua_vindo_nao_sai_do_diario():

@@ -241,7 +241,8 @@ def ler_observacao(client: SimpllisClient, movimento: str, tem_texto: bool = Fal
 def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[str],
            tem_texto: bool = False, mandou: Callable[[], None] | None = None,
            visto: dict[str, Any] | None = None, travada: str | None = None,
-           vendedor: list[str] | None = None) -> bool:
+           sem_conferir: dict[str, list[str]] | None = None,
+           vai: Callable[[dict[str, list[str]]], None] | None = None) -> bool:
     """Put ``bloco`` in the notes of the OS; True when the notes had to change.
 
     ``conhecidos``: starts of lines the bridge may have written there before (the new block's are
@@ -253,32 +254,41 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     the seller's text left when Simpllis changed it on an earlier save; while the notes still have
     it, nothing is written and nothing counts as written, not even notes that already have the
     block (Preço Certo keeps telling the Bancada to check the notes until someone edits them).
-    ``vendedor``: after a save whose read-back failed, the seller's text before it and the one it
-    sent; any other text now (Simpllis may have changed it then) stops the OS like ``travada``. A
-    save sends ``visto["vendedor"]`` with these two, and takes them out once it read the notes back.
-    Otherwise notes already right need no write, so they count as written.
+    ``sem_conferir``: a save that was never read back (it may or may not have gone): ``vendedor``,
+    the seller's text before it and the one it sent, and ``linhas``, the bridge's lines it sent.
+    When the notes have those lines (the save went) and the seller's text is neither, Simpllis may
+    have changed it: the OS stops like ``travada``. ``vai`` gets that, for the next reading, before
+    each save (``visto["sem_conferir"]`` too, until the notes are read back), so any failure after
+    it, even the process stopping, leaves it noted. Otherwise notes already right need no write, so
+    they count as written.
     """
     if not bloco_valido(bloco):
         raise SimpllisError("comentários fora do formato")
-    conhecidos = conhecidos | prefixos(bloco)
+    conhecidos = conhecidos | prefixos(bloco) | set(sem_conferir["linhas"] if sem_conferir else ())
     atual = ler_observacao(client, movimento, tem_texto)
+    presentes = linhas_presentes(atual, conhecidos)
     if visto is not None:
-        visto["linhas"] = linhas_presentes(atual, conhecidos)
+        visto["linhas"] = presentes
     novo = trocar_bloco(atual, bloco, conhecidos)
-    if travada is not None and normal(sem_bloco(atual, conhecidos)) == travada:
+    vendedor = normal(sem_bloco(atual, conhecidos))
+    if travada is not None and vendedor == travada:
         raise TextoMudou("o Simpllis mudou o texto do vendedor numa gravação; não gravo mais nesta OS "
                          "até alguém mexer nas observações", travada)
-    if vendedor is not None and normal(sem_bloco(atual, conhecidos)) not in vendedor:
-        raise TextoMudou("o texto do vendedor mudou depois de uma gravação que não consegui conferir; "
-                         "não gravo mais nesta OS até alguém mexer nas observações",
-                         normal(sem_bloco(atual, conhecidos)))
+    if (sem_conferir is not None and vendedor not in sem_conferir["vendedor"]
+            and set(presentes) == set(sem_conferir["linhas"])):
+        raise TextoMudou("o texto do vendedor mudou numa gravação que não consegui conferir; não gravo "
+                         "mais nesta OS até alguém mexer nas observações", vendedor)
     if normal(novo) == normal(atual):
         return False
     if ARRISCADO.search(sem_bloco(atual, conhecidos)):
         raise TextoDoVendedor("as observações do vendedor têm < > ou emoji; não mexi para não cortar o texto")
+    indo = {"vendedor": [vendedor, normal(sem_bloco(novo, conhecidos))],
+            "linhas": linhas_presentes(novo, conhecidos)}
     if visto is not None:
         visto.pop("linhas", None)
-        visto["vendedor"] = [normal(sem_bloco(atual, conhecidos)), normal(sem_bloco(novo, conhecidos))]
+        visto["sem_conferir"] = indo
+    if vai:
+        vai(indo)
     client.request("POST", OBS_PATH, data={"id_movimento": movimento, "obs_movimento": novo})
     if mandou:
         mandou()
@@ -286,7 +296,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     lido = ler_observacao(client, movimento, bool(normal(novo)))
     if visto is not None:
         visto["linhas"] = linhas_presentes(lido, conhecidos)
-        visto.pop("vendedor", None)
+        visto.pop("sem_conferir", None)
     if normal(lido) != normal(novo):
         vendedor = normal(sem_bloco(lido, conhecidos))
         if vendedor != normal(sem_bloco(novo, conhecidos)):
@@ -357,8 +367,9 @@ def conhecidos_do_diario(d: dict[str, Any] | None) -> set[str]:
 
 def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloco: str,
             conhecidos: set[str], agora: float, escreveu: bool = True) -> None:
-    """The block now on the OS. An empty one stays noted too: a save that brings back an old block
-    is then cleaned up. When Preço Certo was last told of a change (``conferida``) stays, so it
+    """The block now on the OS (for an OS not yet in the journal, also the one a save is about to
+    send: ``pendente`` then keeps the reading off it). An empty one stays noted too: a save that
+    brings back an old block is then cleaned up. When Preço Certo was last told of a change (``conferida``) stays, so it
     hears at most every 30 minutes; ``escreveu=False`` (the notes were already right) also keeps
     ``travada``: only a write shows the seller's text took a save."""
     antes = diario.get(movimento) or {}
@@ -369,6 +380,15 @@ def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloc
     if not escreveu and isinstance(antes.get("travada"), str):
         d["travada"] = antes["travada"]
     diario[movimento] = d
+
+
+def _sem_conferir(d: dict[str, Any] | None) -> dict[str, list[str]] | None:
+    """The journal's save never read back (``gravar``), when well formed."""
+    v = (d or {}).get("sem_conferir")
+    if isinstance(v, dict) and all(isinstance(v.get(k), list) and all(isinstance(x, str) for x in v[k])
+                                   for k in ("vendedor", "linhas")):
+        return {"vendedor": list(v["vendedor"]), "linhas": list(v["linhas"])}
+    return None
 
 
 def _podar(diario: dict[str, dict[str, Any]], agora: float) -> None:
@@ -460,28 +480,31 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
             conhecidos = prefixos(*[str(x) for x in item.get("conhecidas") or []]) | conhecidos_do_diario(
                 diario.get(movimento))
             tem_texto = bool(item.get("observacao")) or bool((observacoes.get(movimento) or "").strip())
+            visto: dict[str, Any] = {}
+
             def anotar(movimento: str = movimento, numero: str = numero, bloco: str = bloco,
-                       conhecidos: set[str] = conhecidos, escreveu: bool = True) -> None:
+                       conhecidos: set[str] = conhecidos, escreveu: bool = True,
+                       visto: dict[str, Any] = visto) -> None:
                 _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora(),
                         escreveu)
+                if "sem_conferir" in visto:
+                    # The save went, not yet read back: the next reading still checks it.
+                    diario[movimento].update(pendente=True, sem_conferir=visto["sem_conferir"])
                 salvar(diario)
 
-            visto: dict[str, Any] = {}
+            def vai(indo: dict[str, list[str]], movimento: str = movimento, numero: str = numero,
+                    bloco: str = bloco, conhecidos: set[str] = conhecidos) -> None:
+                if movimento not in diario:
+                    _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora())
+                diario[movimento].update(pendente=True, sem_conferir=indo, em=agora())
+                salvar(diario)
+
             travada = (diario.get(movimento) or {}).get("travada")
-            vendedor = (diario.get(movimento) or {}).get("vendedor")
-            if not (isinstance(vendedor, list) and all(isinstance(x, str) for x in vendedor)):
-                vendedor = None
             try:
                 escreveu = gravar(client, movimento, bloco, conhecidos, tem_texto, mandou=anotar,
                                   visto=visto, travada=travada if isinstance(travada, str) else None,
-                                  vendedor=vendedor)
+                                  sem_conferir=_sem_conferir(diario.get(movimento)), vai=vai)
             except AuthRequired:
-                # A login in the middle of a save: the next reading still checks the seller's text.
-                if "vendedor" in visto:
-                    if movimento not in diario:
-                        anotar()
-                    diario[movimento].update(pendente=True, vendedor=visto["vendedor"], em=agora())
-                    salvar(diario)
                 raise
             except (httpx.HTTPError, SimpllisError) as exc:
                 erro: dict[str, Any] = {**base, "resultado": "erro", "erro": _erro(exc)}
@@ -495,23 +518,16 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                 # newer than the journal's: the reading does not compare against the old one. With
                 # them, Preço Certo follows what the bridge saw and may send nothing more, so the
                 # reading keeps watching this OS (the journal has what the notes had then).
-                # (A ``TextoMudou`` comes after a save, so the journal has this OS.) A save whose
-                # read-back failed leaves the seller's text it may have changed (``vendedor``), for
-                # the next reading to check; the reading that saw the notes takes it out. An OS still
-                # sent to the bridge stays in the journal (``em``), even locked with no write. A first
-                # save that did not answer (the POST failed: it may still have gone) notes this block,
-                # so the next reading checks it too.
-                if "vendedor" in visto and movimento not in diario:
-                    anotar()
+                # (A ``TextoMudou`` comes after a save, so the journal has this OS.) A save never
+                # read back stays noted (``sem_conferir``, from before the save) for the next reading
+                # to check; a reading of the notes (which checked it) takes it out. An OS still sent
+                # to the bridge stays in the journal (``em``), even locked with no write.
                 if movimento in diario:
                     if "linhas" in visto:
                         diario[movimento].pop("pendente", None)
+                        diario[movimento].pop("sem_conferir", None)
                     else:
                         diario[movimento]["pendente"] = True
-                    if "vendedor" in visto:
-                        diario[movimento]["vendedor"] = visto["vendedor"]
-                    elif "linhas" in visto:
-                        diario[movimento].pop("vendedor", None)
                     if isinstance(exc, TextoMudou):
                         diario[movimento]["travada"] = exc.texto
                     diario[movimento]["em"] = agora()

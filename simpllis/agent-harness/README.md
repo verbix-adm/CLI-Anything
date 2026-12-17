@@ -97,14 +97,18 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   the block; a failed read sends a plain error, which does not clear the
   warning in Preço Certo, and a locked OS Preço Certo still sends stays in
   `ponte-comentarios.json` past its 45 days; otherwise notes that already
-  have the right block need no write and count as written). When a save
-  cannot be checked (its answer or the read-back failed, or Simpllis asked
-  for login in between), the next reading checks the seller's text:
-  anything but the text before the save or the one it sent (Simpllis may
-  have changed it) stops the OS the same way. A failed write
+  have the right block need no write and count as written). Before each
+  save, `ponte-comentarios.json` notes what to check if the save is never
+  read back (any failure after it, even the program closing): when the next
+  reading finds the bridge's new lines there (the save went) and the
+  seller's text is neither the one before nor the one sent (Simpllis may
+  have changed it), the OS stops the same way; without those lines the save
+  did not go, and the bridge just writes. A failed write
   also reports which of its lines the notes had (`linhas`), but only when the
   notes were read after the save (or nothing was saved).
-  `ponte-comentarios.json` keeps the last block written on each OS: when the
+  `ponte-comentarios.json` keeps the last block written on each OS (on a
+  first save not yet confirmed, the one being sent, left out of what
+  follows until it is): when the
   reading shows it erased or different (a save from an old page), the bridge
   tells Preço Certo which of its lines are there (`resultado: conferida`, at
   most every 30 minutes per OS, even after a write in between, and once per
