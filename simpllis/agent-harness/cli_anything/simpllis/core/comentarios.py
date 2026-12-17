@@ -103,19 +103,24 @@ def prefixos(*textos: str) -> set[str]:
     return {p for t in textos for linha in _linhas(t) if (p := prefixo(linha))}
 
 
-def linhas_presentes(obs: str, conhecidos: set[str], vivas: str = "", inteiras: str = "") -> list[str]:
+def linhas_presentes(obs: str, conhecidos: set[str], vivas: str = "", inteiras: str = "",
+                     exata: bool = False) -> list[str]:
     """The starts of the bridge's lines (``conhecidos``) that are in these notes now (which part of a
     line is the bridge's: ``_da_ponte``, with the comment lines known in full in ``vivas`` and
     ``inteiras``). A live comment (``vivas``) counts only when whole: one cut short (a save Simpllis
     cut by length) is not there for the customer, so it is sent again. Any other counts while
-    anything of it is there: a deleted one still has to come out."""
-    so_vivas = _cheias(vivas)
+    anything of it is there: a deleted one still has to come out. ``exata``: the notes are the edit
+    screen's (no HTML entities left to undo), so a live comment counts only when it is exactly as
+    sent (one Simpllis escaped, ``&quot;`` for a quote, is not what the customer should get); the
+    sales list's notes may come with entities, so they are compared once those are undone."""
+    como = (lambda linha: linha.rstrip()) if exata else _inteira
+    so_vivas = _cheias(vivas, como=como)
     cheias = _cheias(vivas, inteiras)
     presentes = set()
     for linha in _linhas(obs):
         for nossa in _da_ponte(linha, conhecidos, cheias)[0]:
             p = prefixo(nossa)
-            if p and (p not in so_vivas or _inteira(nossa) in so_vivas[p]):
+            if p and (p not in so_vivas or como(nossa) in so_vivas[p]):
                 presentes.add(p)
     return sorted(presentes)[:MAX_LINHAS]
 
@@ -124,13 +129,13 @@ def _inteira(linha: str) -> str:
     return html.unescape(linha).rstrip()
 
 
-def _cheias(*textos: str) -> dict[str, set[str]]:
+def _cheias(*textos: str, como: Callable[[str], str] = _inteira) -> dict[str, set[str]]:
     """The comment lines known in full, by their start."""
     cheias: dict[str, set[str]] = {}
     for texto in textos:
         for linha in _linhas(texto):
             if p := prefixo(linha):
-                cheias.setdefault(p, set()).add(_inteira(linha))
+                cheias.setdefault(p, set()).add(como(linha))
     return cheias
 
 
@@ -336,7 +341,8 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     added here). Saves like the Simpllis page (form ``id_movimento`` + ``obs_movimento``) and reads
     the notes back: they must be exactly what was sent. ``mandou`` runs once Simpllis took the save,
     before the read-back (the block may be there even if the read-back fails). ``visto`` gets
-    ``linhas``: the bridge's lines in the notes as last read (a line of ``bloco`` only when whole),
+    ``linhas``: the bridge's lines in the notes as last read (a line of ``bloco`` only when exactly
+    as sent),
     only when that read shows them as they are (none after a save whose read-back failed: the save
     may or may not have gone). ``travada``:
     the seller's text left when Simpllis changed it on an earlier save; while the notes still have
@@ -364,7 +370,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     todas = "\n".join([bloco, inteiras])
     atual = ler_observacao(client, movimento, tem_texto)
     if visto is not None:
-        visto["linhas"] = linhas_presentes(atual, conhecidos, bloco, inteiras)
+        visto["linhas"] = linhas_presentes(atual, conhecidos, bloco, inteiras, exata=True)
     novo = trocar_bloco(atual, bloco, conhecidos, inteiras)
     vendedor = normal(sem_bloco(atual, conhecidos, todas))
     if travada is not None and vendedor == travada:
@@ -396,7 +402,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
         if isinstance(exc, AuthRequired) or 400 <= exc.status < 500:
             if visto is not None:
                 visto.pop("sem_conferir", None)
-                visto["linhas"] = linhas_presentes(atual, conhecidos, bloco, inteiras)
+                visto["linhas"] = linhas_presentes(atual, conhecidos, bloco, inteiras, exata=True)
             if vai:
                 vai(None)
         raise
@@ -405,7 +411,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     # Empty notes are right when the block was all there was and it came out.
     lido = ler_observacao(client, movimento, bool(normal(novo)))
     if visto is not None:
-        visto["linhas"] = linhas_presentes(lido, conhecidos, bloco, inteiras)
+        visto["linhas"] = linhas_presentes(lido, conhecidos, bloco, inteiras, exata=True)
         visto.pop("sem_conferir", None)
     if normal(lido) != normal(novo):
         vendedor = normal(sem_bloco(lido, conhecidos, todas))
@@ -496,6 +502,20 @@ def _guardar_inteiras(d: dict[str, Any], texto: str) -> None:
                             if prefixo(linha)})[-DIARIO_PREFIXOS:]
 
 
+def apagadas_do_diario(d: dict[str, Any] | None) -> list[str]:
+    """The comment lines Preço Certo said were deleted on this OS (its ``conhecidas``)."""
+    v = (d or {}).get("apagadas")
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def _guardar_apagadas(d: dict[str, Any], conhecidas: list[str]) -> None:
+    """Note the deleted comments Preço Certo sends: until their removal is written, the journal's
+    block may still have them, and the reading must not take them for live ones (``conferir``)."""
+    todas = sorted({*apagadas_do_diario(d), *(x for x in conhecidas if prefixo(x))})[-DIARIO_PREFIXOS:]
+    if todas:
+        d["apagadas"] = todas
+
+
 def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloco: str,
             conhecidos: set[str], agora: float, escreveu: bool = True, inteiras: str = "") -> None:
     """The block now on the OS (for an OS not yet in the journal, also the one a save is about to
@@ -507,6 +527,7 @@ def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloc
     todos = sorted(conhecidos | conhecidos_do_diario(antes))[-DIARIO_PREFIXOS:]
     d: dict[str, Any] = {"numero": numero, "bloco": bloco, "prefixos": todos, "em": agora}
     _guardar_inteiras(d, inteiras + "\n" + inteiras_do_diario(antes))
+    _guardar_apagadas(d, apagadas_do_diario(antes))
     if antes.get("conferida"):
         d["conferida"] = antes["conferida"]
     if not escreveu and isinstance(antes.get("travada"), str):
@@ -566,8 +587,12 @@ def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vis
         if agora - float(d.get("conferida") or 0) < CURA_ESPERA_S:
             continue
         marcas.append((movimento, agora, normal(lido)))
+        # A comment Preço Certo deleted is not live, even while the journal's block still has it
+        # (its removal not written yet): any piece of it there counts, so it still comes out.
+        apagadas = {_inteira(x) for x in apagadas_do_diario(d)}
+        vivas = "\n".join(x for x in _linhas(d["bloco"]) if _inteira(x) not in apagadas)
         linhas.append({"resultado": "conferida", "numero": d["numero"], "movimento": movimento,
-                       "linhas": linhas_presentes(observacoes[movimento], conhecidos, d["bloco"], inteiras)})
+                       "linhas": linhas_presentes(observacoes[movimento], conhecidos, vivas, inteiras)})
         log(f"Os comentários da OS {d['numero']} mudaram nas observações (a OS foi salva por cima); "
             "aviso o Preço Certo.")
     return linhas, marcas
@@ -617,14 +642,19 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
             # Comment lines known in full: what the seller wrote on one of them is theirs. The
             # journal keeps them, so the reading decides the same way.
             inteiras = "\n".join([*conhecidas, inteiras_do_diario(diario.get(movimento))])
+            # Until their removal is written, the journal's block may still have deleted comments.
+            if movimento in diario:
+                _guardar_apagadas(diario[movimento], conhecidas)
             tem_texto = bool(item.get("observacao")) or bool((observacoes.get(movimento) or "").strip())
             visto: dict[str, Any] = {}
 
             def anotar(movimento: str = movimento, numero: str = numero, bloco: str = bloco,
                        conhecidos: set[str] = conhecidos, escreveu: bool = True,
-                       visto: dict[str, Any] = visto, inteiras: str = inteiras) -> None:
+                       visto: dict[str, Any] = visto, inteiras: str = inteiras,
+                       conhecidas: list[str] = conhecidas) -> None:
                 _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora(),
                         escreveu, inteiras)
+                _guardar_apagadas(diario[movimento], conhecidas)
                 if "sem_conferir" in visto:
                     # The save went, not yet read back: the next reading still checks it.
                     diario[movimento].update(pendente=True, sem_conferir=visto["sem_conferir"])
@@ -634,7 +664,7 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
 
             def vai(indo: dict[str, Any] | None, movimento: str = movimento, numero: str = numero,
                     bloco: str = bloco, conhecidos: set[str] = conhecidos, criada: list[bool] = criada,
-                    inteiras: str = inteiras) -> None:
+                    inteiras: str = inteiras, conhecidas: list[str] = conhecidas) -> None:
                 if indo is None:
                     if criada:
                         # Simpllis surely refused the first save on this OS: nothing of it is there.
@@ -650,6 +680,7 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                 if movimento not in diario:
                     criada.append(True)
                     _anotar(diario, movimento, numero, bloco, todos, agora(), inteiras=inteiras)
+                    _guardar_apagadas(diario[movimento], conhecidas)
                 else:
                     d = diario[movimento]
                     d["prefixos"] = sorted(todos | conhecidos_do_diario(d))[-DIARIO_PREFIXOS:]

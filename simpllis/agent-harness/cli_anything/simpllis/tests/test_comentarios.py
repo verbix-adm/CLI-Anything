@@ -1200,3 +1200,61 @@ def test_erro_sem_linhas_deixa_a_os_para_o_preco_certo_mandar_de_novo():
     com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
               agora=lambda: 1000.0 + com.CURA_ESPERA_S + 1)
     assert pc.resultados == []
+
+
+def test_apagado_cortado_ainda_conta_como_la_na_leitura():
+    """A live comment Simpllis cut is deleted; its removal cannot be written (the seller added an
+    emoji) and Preço Certo waits after three tries. The journal's block still has the comment as
+    live, but Preço Certo said it was deleted: the reading tells its piece is still in the notes, so
+    Preço Certo keeps it on the Bancada until it comes out."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    velho = com.CABECALHO + "\n" + l1
+    notas = "Pix\r\n\r\n" + velho.replace("\n", "\r\n")
+    s = Simpllis({"30029093": notas})
+    limite = len(notas) + len("\r\n" + com.prefixo(l2) + "tes")
+
+    def corta(req):  # Simpllis keeps only so many characters of the notes
+        resp = s(req)
+        if req.url.path == com.OBS_PATH:
+            s.notas["30029093"] = s.notas["30029093"][:limite]
+        return resp
+
+    diario = {"30029093": {"numero": "29093", "bloco": velho, "prefixos": sorted(com.prefixos(velho)),
+                           "em": 900.0}}
+    pc = PrecoCerto({"os": [_os("29093", "30029093", ids=(ID1, ID2))]})
+    com.ciclo(URL, SEGREDO, _client(corta), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and r["linhas"] == [com.prefixo(l1)]
+    assert s.notas["30029093"].endswith(com.prefixo(l2) + "tes")
+    s.notas["30029093"] = s.notas["30029093"].replace("Pix", "Pix 👍")
+    for volta in range(3):
+        pc.lote = {"os": [_os("29093", "30029093", bloco=velho, ids=(ID1,), removidos=(ID2,), conhecidas=[l2])]}
+        pc.resultados.clear()
+        com.ciclo(URL, SEGREDO, _client(s), {"30029093": s.notas["30029093"]}, diario,
+                  transport=httpx.MockTransport(pc), agora=lambda v=volta: 2000.0 + v * 60)
+        [r] = pc.resultados
+        assert r["motivo"] == "texto_do_vendedor" and com.prefixo(l2) in r["linhas"]
+    assert diario["30029093"]["apagadas"] == [l2]
+    pc.lote = {"os": []}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": s.notas["30029093"]}, diario,
+              transport=httpx.MockTransport(pc), log=lambda _: None, agora=lambda: 2300.0)
+    assert com.prefixo(l2) + "tes" in s.notas["30029093"]
+    [r] = pc.resultados
+    assert r["resultado"] == "conferida" and com.prefixo(l2) in r["linhas"]
+
+
+def test_comentario_que_o_simpllis_escapou_nao_conta_como_la():
+    """Simpllis escapes the technician's quote on the save ('tela 6.1&quot;'): the edit screen shows
+    the line as stored, so right after a save it must be exactly what was sent to count as there."""
+    bloco = com.CABECALHO + '\n17/12 14:32 Pedro: troquei a tela 6.1"'
+    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco=bloco, ids=(ID1,))]})
+    s = Simpllis({"30029093": "Pix"}, escapa=True)
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    assert s.notas["30029093"].endswith("tela 6.1&quot;")
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and r["linhas"] == []
+    # The same line read from the sales list (entities undone once) still counts as the comment.
+    assert com.linhas_presentes("Pix\r\n" + bloco.replace('"', "&quot;"), com.prefixos(bloco), bloco) == [
+        "17/12 14:32 Pedro: "]
