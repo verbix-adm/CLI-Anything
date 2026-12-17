@@ -84,10 +84,15 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   typed between two comment lines stays too, right after the block). It never writes when the
   edit screen did not bring the notes field, when the notes came back empty
   but should have text, or when the seller's text has `<`, `>` or emoji (a
-  save could cut it there).
-  `ponte-comentarios.json` keeps the last block written on each OS, so a save
-  in Simpllis from an old page that erases it is undone (at most every 30
-  minutes per OS; not while Preço Certo has a newer block that failed to go). The block is left out of the `defeito` sent to Preço Certo
+  save could cut it there; the error says so, `motivo: texto_do_vendedor`).
+  If a save changed the seller's text, it stops writing on that OS until
+  someone edits the notes there (`motivo: texto_mudou`). A failed write also
+  reports which of its lines the notes had (`linhas`).
+  `ponte-comentarios.json` keeps the last block written on each OS: when the
+  reading shows it erased or different (a save from an old page), the bridge
+  tells Preço Certo which of its lines are there (`resultado: conferida`, at
+  most every 30 minutes per OS; not while Preço Certo has a newer block that
+  failed to go), and Preço Certo sends the missing comments again. The block is left out of the `defeito` sent to Preço Certo
   (`core/comentarios.py`). These two are the only things the bridge writes in
   Simpllis.
 

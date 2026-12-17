@@ -181,14 +181,45 @@ def test_gravar_confere_que_o_simpllis_guardou():
     # A save that cut the text (block in the middle: the seller's line after it is lost) is an error.
     meio = BLOCO.replace("\n", "\r\n") + "\r\nretira sábado ~ às 10h"
     s = Simpllis({"1": meio}, corta="~")
-    with pytest.raises(com.SimpllisError, match="não guardou as observações como mandei"):
+    with pytest.raises(com.TextoMudou, match="mudou o texto do vendedor"):
         com.gravar(_client(s), "1", "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela", K)
 
 
 def test_gravar_percebe_o_simpllis_que_escapou_o_texto():
     s = Simpllis({"1": 'Pix & cartão, tela 6.1"'}, escapa=True)
-    with pytest.raises(com.SimpllisError, match="não guardou as observações como mandei"):
+    with pytest.raises(com.TextoMudou, match="mudou o texto do vendedor") as exc:
         com.gravar(_client(s), "1", BLOCO, set())
+    assert exc.value.texto == "Pix &amp; cartão, tela 6.1&quot;"
+
+
+def test_simpllis_que_mudou_o_texto_trava_a_os_ate_mexerem_nas_observacoes():
+    """A second save would change the seller's text once more, and a later round would take the
+    changed text as right: the bridge stops writing on that OS and says why, until someone edits it."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": 'Pix & cartão'}, escapa=True)
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and r["motivo"] == "texto_mudou"
+    assert r["movimento"] == "30029093" and r["linhas"] == sorted(K)
+    assert diario["30029093"]["travada"] == "Pix &amp; cartão" and len(s.gravacoes) == 1
+    # Next time Preço Certo asks: nothing is written, same reason.
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert len(s.gravacoes) == 1 and pc.resultados[0]["motivo"] == "texto_mudou"
+    # The reading does not send a "conferida" for it either (Preço Certo already knows).
+    pc.lote = {"os": []}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": "Pix"}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0 + com.CURA_ESPERA_S + 1)
+    assert pc.resultados == []
+    # Someone fixed the notes in Simpllis: the bridge writes again.
+    s.escapa = False
+    s.notas["30029093"] = "Pix e cartão\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+    pc.lote = {"os": [_os("29093", "30029093", bloco="Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela")]}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 9000.0)
+    assert pc.resultados[0]["resultado"] == "gravada" and "travada" not in diario["30029093"]
+    assert s.notas["30029093"] == "Pix e cartão\r\n\r\nComentários do técnico:\r\n17/12 14:32 Pedro: troquei a tela"
 
 
 def test_tirar_o_ultimo_comentario_das_observacoes_so_com_o_bloco():
@@ -208,6 +239,24 @@ def test_texto_do_vendedor_com_caracteres_arriscados_nao_e_regravado():
     # Only the block changes and the seller wrote nothing risky: fine (accents are fine).
     s = Simpllis({"1": "ação: trocar tela"})
     assert com.gravar(_client(s), "1", BLOCO, set()) is True
+
+
+def test_erro_diz_o_motivo_e_as_linhas_que_estao_nas_observacoes():
+    """Preço Certo learns why (the seller's text) and what the notes have: a deleted comment that was
+    never written there stops showing as still there."""
+    obs = "bateria < 80%\r\n\r\n" + "Comentários do técnico:\r\n17/12 14:32 Pedro: troquei a tela"
+    pc = PrecoCerto({"os": [_os("29093", "30029093", ids=(ID1,), removidos=(ID2,), conhecidas=[
+        "17/12 15:10 Pedro: testar Face ID"])]})
+    s = Simpllis({"30029093": obs})
+    conta = com.ciclo(URL, SEGREDO, _client(s), {}, {}, transport=httpx.MockTransport(pc))
+    assert conta["erros"] == 1 and s.gravacoes == []
+    [r] = pc.resultados
+    assert r["motivo"] == "texto_do_vendedor" and "< > ou emoji" in r["erro"]
+    assert r["movimento"] == "30029093" and r["linhas"] == ["17/12 14:32 Pedro: "]
+    # No screen read (Simpllis down): no lines, no reason.
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(Simpllis({}, falha={"30029093"})), {}, {}, transport=httpx.MockTransport(pc))
+    assert "linhas" not in pc.resultados[0] and "motivo" not in pc.resultados[0]
 
 
 # ── ciclo ───────────────────────────────────────────────────────────────
@@ -237,7 +286,7 @@ def test_ciclo_grava_e_conta_ao_preco_certo():
     diario: dict = {}
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
                       agora=lambda: 1000.0)
-    assert conta == {"gravadas": 1, "erros": 1, "recolocadas": 0}
+    assert conta == {"gravadas": 1, "erros": 1, "conferidas": 0}
     assert pc.resultados == [
         {"numero": "29093", "ids": [ID1], "removidos": [], "resultado": "gravada", "movimento": "30029093"},
         {"numero": "29100", "ids": [ID2], "removidos": [], "resultado": "erro", "erro": "Simpllis respondeu 500"},
@@ -261,10 +310,14 @@ def test_ciclo_sem_comentarios_tira_o_bloco():
     # cleaned up like any other.
     assert diario["30029093"]["bloco"] == "" and diario["30029093"]["prefixos"] == sorted(K)
     pc.lote = {"os": []}
+    pc.resultados.clear()
     s.notas["30029093"] = obs  # someone saved the OS from a page opened before
     com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc),
               agora=lambda: 1000.0 + com.CURA_ESPERA_S + 1)
-    assert s.notas["30029093"] == MODELO and len(s.gravacoes) == 2
+    # Preço Certo hears which of the bridge's lines came back (and sends the deleted ones out again).
+    assert pc.resultados == [{"resultado": "conferida", "numero": "29093", "movimento": "30029093",
+                              "linhas": sorted(K)}]
+    assert len(s.gravacoes) == 1
 
 
 def test_observacoes_que_o_preco_certo_sabe_que_tem_texto_nao_vazias():
@@ -280,34 +333,39 @@ def test_preco_certo_antigo_sem_a_rota():
     def handler(req):
         return httpx.Response(404, json={"error": "x"})
     conta = com.ciclo(URL, SEGREDO, _client(Simpllis({})), {}, {}, transport=httpx.MockTransport(handler))
-    assert conta == {"gravadas": 0, "erros": 0, "recolocadas": 0}
+    assert conta == {"gravadas": 0, "erros": 0, "conferidas": 0}
 
 
-def test_recoloca_o_bloco_apagado_por_quem_salvou_a_os_por_cima():
+def test_avisa_o_preco_certo_do_bloco_apagado_por_quem_salvou_a_os_por_cima():
+    """The bridge does not put the block back on its own: Preço Certo hears which lines are there,
+    sends the missing comments again, and the Bancada says so meanwhile."""
     pc = PrecoCerto({"os": []})
     s = Simpllis({"30029093": MODELO})  # someone saved the OS from an old page: block gone
     diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
     logs: list = []
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
                       log=logs.append, agora=lambda: 10_000.0)
-    assert conta["recolocadas"] == 1
-    assert com.normal(com.bloco_de(s.notas["30029093"])) == com.normal(BLOCO)
-    assert "recolocados" in logs[-1]
-    assert pc.resultados == []
-    # Erased again a minute later: waits 30 minutes before trying again (no fight with the seller).
-    s.notas["30029093"] = MODELO
+    assert conta["conferidas"] == 1 and s.gravacoes == []
+    assert pc.resultados == [{"resultado": "conferida", "numero": "29093", "movimento": "30029093", "linhas": []}]
+    assert "salva por cima" in logs[-1]
+    assert "1 salva(s) por cima" in com.resumo(conta)
+    # A minute later it is still different: waits 30 minutes before telling again.
+    pc.resultados.clear()
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
                       agora=lambda: 10_060.0)
-    assert conta["recolocadas"] == 0 and len(s.gravacoes) == 1
-    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+    assert conta["conferidas"] == 0 and pc.resultados == []
+    # Only one of the two lines left: that one is said to be there.
+    meio = MODELO + "\r\n\r\nComentários do técnico:\r\n17/12 14:32 Pedro: troquei a tela"
+    conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": meio}, diario, transport=httpx.MockTransport(pc),
                       agora=lambda: 10_000.0 + com.CURA_ESPERA_S + 1)
-    assert conta["recolocadas"] == 1
-    # The reading shows the block in place: nothing to do; OS out of the reading: nothing either.
-    obs = s.notas["30029093"]
+    assert pc.resultados[-1]["linhas"] == ["17/12 14:32 Pedro: "]
+    # The reading shows the block in place: nothing to say; OS out of the reading: nothing either.
+    pc.resultados.clear()
+    obs = MODELO + "\r\n\r\n" + BLOCO.replace("\n", "\r\n")
     com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc),
               agora=lambda: 99_999.0)
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 199_999.0)
-    assert len(s.gravacoes) == 2
+    assert pc.resultados == [] and s.gravacoes == []
 
 
 def test_nao_recoloca_bloco_velho_da_os_que_o_preco_certo_mandou():
@@ -318,7 +376,7 @@ def test_nao_recoloca_bloco_velho_da_os_que_o_preco_certo_mandou():
     diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
                       agora=lambda: 10_000.0)
-    assert conta == {"gravadas": 0, "erros": 1, "recolocadas": 0}
+    assert conta == {"gravadas": 0, "erros": 1, "conferidas": 0}
     assert s.gravacoes == []
 
 
@@ -339,7 +397,7 @@ def test_gravacao_que_falhou_nao_deixa_o_diario_recolocar_o_bloco_velho():
     s.notas["30029093"] = MODELO  # and someone saved the OS over it
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
                       agora=lambda: 10_000.0 + com.CURA_ESPERA_S + 1)
-    assert conta["recolocadas"] == 0 and len(s.gravacoes) == 1
+    assert conta["conferidas"] == 0 and len(s.gravacoes) == 1
     # Preço Certo sends it again: written, and the journal takes it from there.
     pc.lote = {"os": [_os("29093", "30029093", bloco=novo_bloco, removidos=(ID2,))]}
     conta = com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
