@@ -107,11 +107,13 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   before, not empty and not the one sent, and are not a cut of the notes
   sent (the save did not go: the change is someone else's, and the bridge
   just writes). A failed write
-  also reports which of its lines the notes had (`linhas`), but only when the
+  also reports which of its lines the notes had (`linhas`; a line Simpllis
+  cut short does not count, so it is sent again), but only when the
   notes were read after the save (or nothing was saved).
   `ponte-comentarios.json` keeps the last block written on each OS (on a
   first save not yet confirmed, the one being sent, left out of what
-  follows until it is): when the
+  follows until it is, and dropped when Simpllis surely refused it; the
+  lines being sent count as the bridge's from before the save): when the
   reading shows it erased or different (a save from an old page), the bridge
   tells Preço Certo which of its lines are there (`resultado: conferida`, at
   most every 30 minutes per OS, even after a write in between, and once per

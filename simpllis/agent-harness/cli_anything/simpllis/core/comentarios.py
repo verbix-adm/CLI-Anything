@@ -95,9 +95,17 @@ def prefixos(*textos: str) -> set[str]:
     return {p for t in textos for linha in _linhas(t) if (p := prefixo(linha))}
 
 
-def linhas_presentes(obs: str, conhecidos: set[str]) -> list[str]:
-    """The starts of the bridge's lines (``conhecidos``) that are in these notes now."""
-    return sorted({p for linha in _linhas(obs) if (p := prefixo(linha)) in conhecidos})[:MAX_LINHAS]
+def linhas_presentes(obs: str, conhecidos: set[str], inteiras: str = "") -> list[str]:
+    """The starts of the bridge's lines (``conhecidos``) that are in these notes now. A line of
+    ``inteiras`` (a block whose lines are known in full) counts only when it is whole: one cut short
+    (a save Simpllis cut by length) is not there for the customer, so it is sent again."""
+    cheias = {p: _inteira(linha) for linha in _linhas(inteiras) if (p := prefixo(linha))}
+    return sorted({p for linha in _linhas(obs) if (p := prefixo(linha)) in conhecidos
+                   and (p not in cheias or _inteira(linha) == cheias[p])})[:MAX_LINHAS]
+
+
+def _inteira(linha: str) -> str:
+    return html.unescape(linha).rstrip()
 
 
 def _separar(obs: str, conhecidos: set[str] | None = None
@@ -249,8 +257,9 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     added here). Saves like the Simpllis page (form ``id_movimento`` + ``obs_movimento``) and reads
     the notes back: they must be exactly what was sent. ``mandou`` runs once Simpllis took the save,
     before the read-back (the block may be there even if the read-back fails). ``visto`` gets
-    ``linhas``: the bridge's lines in the notes as last read, only when that read shows them as they
-    are (none after a save whose read-back failed: the save may or may not have gone). ``travada``:
+    ``linhas``: the bridge's lines in the notes as last read (a line of ``bloco`` only when whole),
+    only when that read shows them as they are (none after a save whose read-back failed: the save
+    may or may not have gone). ``travada``:
     the seller's text left when Simpllis changed it on an earlier save; while the notes still have
     it, nothing is written and nothing counts as written, not even notes that already have the
     block (Preço Certo keeps telling the Bancada to check the notes until someone edits them).
@@ -271,7 +280,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
         conhecidos |= prefixos(sem_conferir["antes"], sem_conferir["mandado"])
     atual = ler_observacao(client, movimento, tem_texto)
     if visto is not None:
-        visto["linhas"] = linhas_presentes(atual, conhecidos)
+        visto["linhas"] = linhas_presentes(atual, conhecidos, bloco)
     novo = trocar_bloco(atual, bloco, conhecidos)
     vendedor = normal(sem_bloco(atual, conhecidos))
     if travada is not None and vendedor == travada:
@@ -302,7 +311,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
         if isinstance(exc, AuthRequired) or 400 <= exc.status < 500:
             if visto is not None:
                 visto.pop("sem_conferir", None)
-                visto["linhas"] = linhas_presentes(atual, conhecidos)
+                visto["linhas"] = linhas_presentes(atual, conhecidos, bloco)
             if vai:
                 vai(None)
         raise
@@ -311,7 +320,7 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     # Empty notes are right when the block was all there was and it came out.
     lido = ler_observacao(client, movimento, bool(normal(novo)))
     if visto is not None:
-        visto["linhas"] = linhas_presentes(lido, conhecidos)
+        visto["linhas"] = linhas_presentes(lido, conhecidos, bloco)
         visto.pop("sem_conferir", None)
     if normal(lido) != normal(novo):
         vendedor = normal(sem_bloco(lido, conhecidos))
@@ -450,7 +459,7 @@ def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vis
             continue
         marcas.append((movimento, agora, normal(lido)))
         linhas.append({"resultado": "conferida", "numero": d["numero"], "movimento": movimento,
-                       "linhas": linhas_presentes(observacoes[movimento], conhecidos)})
+                       "linhas": linhas_presentes(observacoes[movimento], conhecidos, d["bloco"])})
         log(f"Os comentários da OS {d['numero']} mudaram nas observações (a OS foi salva por cima); "
             "aviso o Preço Certo.")
     return linhas, marcas
@@ -510,15 +519,28 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                     diario[movimento].update(pendente=True, sem_conferir=visto["sem_conferir"])
                 salvar(diario)
 
+            criada: list[bool] = []
+
             def vai(indo: dict[str, Any] | None, movimento: str = movimento, numero: str = numero,
-                    bloco: str = bloco, conhecidos: set[str] = conhecidos) -> None:
+                    bloco: str = bloco, conhecidos: set[str] = conhecidos, criada: list[bool] = criada) -> None:
                 if indo is None:
-                    if movimento in diario:
+                    if criada:
+                        # Simpllis surely refused the first save on this OS: nothing of it is there.
+                        diario.pop(movimento, None)
+                        salvar(diario)
+                    elif movimento in diario:
                         diario[movimento].pop("sem_conferir", None)
                         salvar(diario)
                     return
+                # The lines being sent may land even if the answer is lost: from now on they are
+                # the bridge's, so they never go to Preço Certo as the seller's ``defeito``.
+                todos = conhecidos | prefixos(bloco)
                 if movimento not in diario:
-                    _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora())
+                    criada.append(True)
+                    _anotar(diario, movimento, numero, bloco, todos, agora())
+                else:
+                    d = diario[movimento]
+                    d["prefixos"] = sorted(todos | conhecidos_do_diario(d))[-DIARIO_PREFIXOS:]
                 diario[movimento].update(pendente=True, sem_conferir=indo, em=agora())
                 salvar(diario)
 

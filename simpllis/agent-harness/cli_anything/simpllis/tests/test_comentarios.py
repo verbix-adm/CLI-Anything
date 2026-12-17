@@ -440,7 +440,8 @@ def test_gravacao_recusada_nao_fica_para_conferir():
         diario: dict = {}
         com.ciclo(URL, SEGREDO, _client(recusa), {}, diario, transport=httpx.MockTransport(pc),
                   agora=lambda: 1000.0)
-        assert "sem_conferir" not in diario["30029093"], recusa_com
+        # The first save on this OS: nothing of it is there, so nothing of it stays noted.
+        assert "30029093" not in diario, recusa_com
         if recusa_com == 422:
             # Read and not saved: Preço Certo gets the lines that are there.
             assert pc.resultados[0]["linhas"] == [] and pc.resultados[0]["movimento"] == "30029093"
@@ -449,6 +450,108 @@ def test_gravacao_recusada_nao_fica_para_conferir():
         com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
         assert pc.resultados[0]["resultado"] == "gravada", recusa_com
         assert s.notas["30029093"] == "Pix\r\nPago 17/12\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+
+
+def test_gravacao_recusada_numa_os_do_diario_guarda_o_bloco_de_antes():
+    """A refused save on an OS the journal already has: the journal keeps the block written before
+    (the reading goes on comparing with it) and drops what was to be checked."""
+    l1 = BLOCO.split("\n")[1]
+    velho = com.CABECALHO + "\n" + l1
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix\r\n\r\n" + velho.replace("\n", "\r\n")})
+
+    def recusa(req):
+        if req.url.path == com.OBS_PATH:
+            return httpx.Response(422, text="erro")
+        return s(req)
+
+    diario: dict = {"30029093": {"numero": "29093", "bloco": velho, "prefixos": sorted(com.prefixos(velho)),
+                                 "em": 900.0}}
+    com.ciclo(URL, SEGREDO, _client(recusa), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    d = diario["30029093"]
+    assert d["bloco"] == velho and "sem_conferir" not in d and "pendente" not in d
+    assert pc.resultados[0]["linhas"] == [com.prefixo(l1)]
+
+
+def test_primeira_gravacao_recusada_nao_vira_conferida():
+    """Nothing of a refused first save was written: while Preço Certo does not send the OS (its
+    hourly wait after failures), the reading has nothing to tell."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix"})
+
+    def recusa(req):
+        if req.url.path == com.OBS_PATH:
+            return httpx.Response(422, text="erro")
+        return s(req)
+
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(recusa), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    pc.lote = {"os": []}
+    pc.resultados.clear()
+    logs: list[str] = []
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": "Pix"}, diario, transport=httpx.MockTransport(pc),
+              log=logs.append, agora=lambda: 2000.0)
+    assert pc.resultados == [] and logs == []
+
+
+def test_os_travada_sem_conferir_nao_manda_o_comentario_no_defeito():
+    """A save whose answer was lost (500) after Simpllis escaped the seller's text: the OS stops, and
+    the new comment line, which may be there, is the bridge's from before the save: it never goes to
+    Preço Certo as the seller's ``defeito``."""
+    l1 = BLOCO.split("\n")[1]
+    velho = com.CABECALHO + "\n" + l1
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix & cartão\r\n\r\n" + velho.replace("\n", "\r\n")}, escapa=True)
+
+    def post_500_depois_de_gravar(req):
+        resp = s(req)
+        return httpx.Response(500, text="erro") if req.url.path == com.OBS_PATH else resp
+
+    diario: dict = {"30029093": {"numero": "29093", "bloco": velho, "prefixos": sorted(com.prefixos(velho)),
+                                 "em": 900.0}}
+    com.ciclo(URL, SEGREDO, _client(post_500_depois_de_gravar), {}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0)
+    defeito = com.sem_bloco(s.notas["30029093"], com.conhecidos_do_diario(diario["30029093"]))
+    assert defeito == "Pix &amp; cartão", defeito
+    for agora in (2000.0, 90_000.0):
+        pc.resultados.clear()
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda a=agora: a)
+        assert pc.resultados[0]["motivo"] == "texto_mudou"
+        defeito = com.sem_bloco(s.notas["30029093"], com.conhecidos_do_diario(diario["30029093"]))
+        assert defeito == "Pix &amp; cartão", defeito
+
+
+def test_linha_cortada_pelo_simpllis_nao_conta_como_la():
+    """A save Simpllis cut by length inside the new comment line: only "…Pedro: tes" is there for the
+    customer, so that comment is not in the notes (Preço Certo sends it again), on the read-back
+    and on the readings after it."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    velho = com.CABECALHO + "\n" + l1
+    notas = "pix\r\n\r\n" + velho.replace("\n", "\r\n")
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": notas})
+    limite = len(notas) + len("\r\n" + com.prefixo(l2) + "tes")
+
+    def corta_no_tamanho(req):
+        resp = s(req)
+        if req.url.path == com.OBS_PATH:
+            s.notas["30029093"] = s.notas["30029093"][:limite]
+        return resp
+
+    diario: dict = {"30029093": {"numero": "29093", "bloco": velho, "prefixos": sorted(com.prefixos(velho)),
+                                 "em": 900.0}}
+    com.ciclo(URL, SEGREDO, _client(corta_no_tamanho), {}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0)
+    assert s.notas["30029093"].endswith(com.prefixo(l2) + "tes")
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and r["linhas"] == [com.prefixo(l1)]
+    # Preço Certo waits before sending it again; the reading tells it the same.
+    pc.lote = {"os": []}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": s.notas["30029093"]}, diario,
+              transport=httpx.MockTransport(pc), log=lambda _: None, agora=lambda: 1000.0 + 31 * 60)
+    [r] = pc.resultados
+    assert r["resultado"] == "conferida" and r["linhas"] == [com.prefixo(l1)]
 
 
 def test_gravacao_sem_conferir_com_o_bloco_de_antes_la_nao_foi():
