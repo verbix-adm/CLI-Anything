@@ -109,6 +109,8 @@ def test_leitura_leva_so_as_os_no_formato_do_preco_certo():
 
 def _preco_certo(recebidos: list, status: int = 200):
     def handler(req):
+        if req.url.path.endswith("/fotos"):  # Preço Certo sem as fotos (versão anterior): nada a fazer
+            return httpx.Response(404, json={"error": "x"})
         recebidos.append((req.method, req.headers.get("authorization"), json.loads(req.content or b"null")))
         return httpx.Response(status, json={"ok": True} if status == 200 else {"error": "x"})
     return httpx.MockTransport(handler)

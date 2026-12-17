@@ -47,7 +47,18 @@ See `SIMPLLIS.md` for the architecture and the endpoint map.
 `ponte` runs on the store PC (Windows) and sends the service orders to the
 Preço Certo app every minute, authorised by the key the admin generates there
 (Operação → Ponte do Simpllis). Contract `simpllis.assistencia.v1`: Preço Certo
-`docs/ASSISTENCIA.md`. It only reads Simpllis.
+`docs/ASSISTENCIA.md`. It never changes the OS in Simpllis.
+
+- **Photos of the OS** (owner's request, 17/12/2026): after each reading the
+  bridge asks Preço Certo for the photos taken on the Bancada
+  (`GET /api/assistencia/ponte/fotos`), uploads each one to the OS like the
+  "Imagens da venda" window does (`POST /v1/movimento/insereFotoMovimento`,
+  multipart `id_movimento` + `file`; 422 `limite_tamanho` = the 10 MB of the
+  venda are full) and reports back. Photos deleted in Preço Certo are removed
+  with `POST /v1/movimento/removeFotoMovimento` (`id_movimento`, `foto`). This
+  is the only thing the bridge writes in Simpllis. `ponte-fotos.json` in the
+  bridge folder remembers uploads until Preço Certo hears about them, so none
+  goes twice (`core/fotos.py`).
 
 - **Install on Windows:** download this folder and double-click
   `windows/instalar-ponte.bat`. It installs Python (winget) and this package,

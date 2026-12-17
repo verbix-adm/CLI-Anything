@@ -3,8 +3,9 @@
 Runs on the store PC. Every minute it reads the service orders (OS) from
 Simpllis with the session of whoever logged in there, and POSTs them to the
 Preço Certo app (``/api/assistencia/ponte``), authorised by the key the admin
-generated in Preço Certo (Operação → Ponte do Simpllis). It only reads
-Simpllis; nothing is ever written there.
+generated in Preço Certo (Operação → Ponte do Simpllis). It never changes the
+OS in Simpllis; the only thing it writes there are the OS photos taken on the
+Preço Certo Bancada (``core/fotos.py``, owner's request of 17/12/2026).
 
 Contract (``simpllis.assistencia.v1``) is documented in Preço Certo
 ``docs/ASSISTENCIA.md`` and validated by ``parsePonte`` (``lib/assistencia.ts``).
@@ -30,6 +31,7 @@ import httpx
 from ..utils import config
 from ..utils.session import _locked_save_json
 from ..utils.simpllis_backend import AuthRequired, SimpllisClient, SimpllisError
+from . import fotos
 from . import movimentos as mov
 from . import ordens
 from .models import DEFAULT_TZ, parse_datetime
@@ -303,6 +305,14 @@ def ciclo(chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | No
     Raises ``PonteErro`` when the key no longer works or the bridge is off.
     """
     client = (client_factory or (lambda: SimpllisClient(auto_login=False)))()
+    try:
+        return _ciclo(client, chave, cache, entrar=entrar, log=log, intervalo=intervalo, transport=transport)
+    finally:
+        client.close()
+
+
+def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | None,
+           log: Callable[[str], None], intervalo: float, transport: httpx.BaseTransport | None) -> str:
     hora = _agora().strftime("%H:%M")
     try:
         leitura = montar_leitura(client, cache=cache)
@@ -329,17 +339,30 @@ def ciclo(chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | No
         except (httpx.HTTPError, SimpllisError):
             pass
         return "erro"
-    finally:
-        client.close()
     try:
-        resposta = enviar(chave, leitura, transport=transport)
+        enviar(chave, leitura, transport=transport)
     except (httpx.HTTPError, SimpllisError) as exc:
         log(f"{hora} Li {len(leitura['os'])} OS, mas não consegui mandar ao Preço Certo ({exc}).")
         return "erro"
     os_ = [o for o in leitura["os"] if e_os(o)]
     abertas = sum(1 for o in os_ if o["status"] == "orcamento")
     log(f"{hora} {len(os_)} OS enviadas ao Preço Certo ({abertas} abertas).")
+    _fotos(client, chave, log=log, transport=transport, hora=hora)
     return "ok"
+
+
+def _fotos(client: SimpllisClient, chave: Chave, *, log: Callable[[str], None],
+           transport: httpx.BaseTransport | None, hora: str) -> None:
+    """Photos taken on the Bancada go to Simpllis; a failure here never spoils the reading."""
+    try:
+        conta = fotos.ciclo(chave.url, chave.segredo, client, fotos.carregar_diario(), transport=transport,
+                            download=transport, log=lambda m: log(f"{hora} {m}"))
+    except (httpx.HTTPError, SimpllisError, ValueError) as exc:
+        log(f"{hora} Fotos: não consegui falar com o Preço Certo ({exc}). Tento no próximo minuto.")
+        return
+    texto = fotos.resumo(conta)
+    if texto:
+        log(f"{hora} Fotos: {texto}.")
 
 
 def rodar(*, intervalo: float = INTERVALO_S, abrir_navegador: bool = True, uma_vez: bool = False,

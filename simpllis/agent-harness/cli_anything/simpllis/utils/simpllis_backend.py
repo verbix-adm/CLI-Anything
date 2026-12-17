@@ -21,6 +21,15 @@ class AuthRequired(SimpllisError):
     pass
 
 
+class SimpllisHTTPError(SimpllisError):
+    """Simpllis answered with an error status; ``status`` and the parsed ``body`` are kept."""
+
+    def __init__(self, message: str, status: int, body: Any = None):
+        super().__init__(message)
+        self.status = status
+        self.body = body
+
+
 def get_path(data: Any, dotted: str | None) -> Any:
     """Walk ``a.b.0.c`` through dicts/lists. Empty path returns ``data``."""
     if not dotted:
@@ -198,20 +207,30 @@ class SimpllisClient:
         return False
 
     def request(self, method: str, path: str, params: dict[str, Any] | None = None,
-                json_body: Any = None, _retry: bool = True) -> Any:
+                json_body: Any = None, _retry: bool = True, *, data: dict[str, Any] | None = None,
+                files: dict[str, Any] | None = None) -> Any:
+        """Call the API. ``data``/``files`` send a form (multipart when there are files), as the
+        Simpllis page does for photos; otherwise ``json_body`` goes as JSON."""
         self.ensure_session()
         client = self._client()
         headers = session_mod.request_headers(self.session or {})
-        resp = client.request(method.upper(), self.build_url(path), params=params, json=json_body, headers=headers)
+        resp = client.request(method.upper(), self.build_url(path), params=params, json=json_body,
+                              data=data, files=files, headers=headers)
         if self._looks_like_login(resp):
             imported = (self.session or {}).get("source") == "import-cookies"
             if _retry and self.auto_login and not imported:
                 self.login()
-                return self.request(method, path, params=params, json_body=json_body, _retry=False)
+                return self.request(method, path, params=params, json_body=json_body, _retry=False,
+                                    data=data, files=files)
             raise AuthRequired("Sessão do Simpllis expirou. Entre no Simpllis pelo navegador (o login tem "
                                "reCAPTCHA) e rode: cli-anything-simpllis auth import-cookies")
         if resp.status_code >= 400:
-            raise SimpllisError(f"{method.upper()} {resp.url} -> HTTP {resp.status_code}: {resp.text[:300]}")
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+            raise SimpllisHTTPError(f"{method.upper()} {resp.url} -> HTTP {resp.status_code}: {resp.text[:300]}",
+                                    resp.status_code, body)
         self._persist_cookies()
         ctype = resp.headers.get("content-type", "")
         if "json" in ctype:
