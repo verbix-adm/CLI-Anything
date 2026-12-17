@@ -452,6 +452,63 @@ def test_gravacao_recusada_nao_fica_para_conferir():
         assert s.notas["30029093"] == "Pix\r\nPago 17/12\r\n\r\n" + BLOCO.replace("\n", "\r\n")
 
 
+def test_texto_do_vendedor_no_fim_da_linha_da_ponte_fica():
+    """The seller clicks at the end of the notes (the bridge's last line, no line break after it)
+    and types: those words are theirs. The comment is still whole there (nothing to tell Preço
+    Certo), the words go to Preço Certo as the seller's, and every rewrite keeps them, on their own
+    line right after the block."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix"})
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    s.notas["30029093"] += " - cliente pagou 50% no pix"
+    d = diario["30029093"]
+    defeito = com.sem_bloco(s.notas["30029093"], com.conhecidos_do_diario(d), d["bloco"])
+    assert "cliente pagou 50% no pix" in defeito and "Pedro" not in defeito
+    assert com.linhas_presentes(s.notas["30029093"], com.conhecidos_do_diario(d), d["bloco"]) == sorted(K)
+    pc.lote = {"os": []}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": s.notas["30029093"]}, diario,
+              transport=httpx.MockTransport(pc), log=lambda _: None, agora=lambda: 1000.0 + 31 * 60)
+    assert pc.resultados == []
+    # Preço Certo sends the OS again (the same block, or one more comment): the words stay.
+    novo = BLOCO + "\n17/12 16:00 Pedro: pronto"
+    for bloco, agora in ((BLOCO, 4000.0), (novo, 5000.0)):
+        pc.lote = {"os": [_os("29093", "30029093", bloco=bloco)]}
+        pc.resultados.clear()
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda a=agora: a)
+        assert pc.resultados[0]["resultado"] == "gravada"
+        assert s.notas["30029093"] == ("Pix\r\n\r\n" + bloco.replace("\n", "\r\n")
+                                       + "\r\n - cliente pagou 50% no pix")
+    # Without that comment, its line goes and the words stay.
+    pc.lote = {"os": [_os("29093", "30029093", bloco=com.CABECALHO + "\n" + BLOCO.split("\n")[1],
+                          conhecidas=[BLOCO.split("\n")[2]])]}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 6000.0)
+    assert s.notas["30029093"].endswith("troquei a tela\r\n - cliente pagou 50% no pix")
+
+
+def test_linha_da_ponte_que_o_vendedor_mudou_fica_como_ele_deixou():
+    """A comment line the seller changed some other way is all theirs: it stays as they left it, and
+    the comment goes again in the block (the line is not the comment any more)."""
+    l2 = BLOCO.split("\n")[2]
+    mudada = l2.replace("Face ID", "Touch ID e trocar a bateria")
+    notas = "Pix\r\n\r\n" + BLOCO.replace("\n", "\r\n").replace(l2, mudada)
+    d = {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 900.0}
+    assert com.sem_bloco(notas, com.conhecidos_do_diario(d), BLOCO) == "Pix\n\n" + mudada
+    pc = PrecoCerto({"os": []})
+    s = Simpllis({"30029093": notas})
+    diario: dict = {"30029093": d}
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": notas}, diario, transport=httpx.MockTransport(pc),
+              log=lambda _: None, agora=lambda: 1000.0 + 31 * 60)
+    [r] = pc.resultados
+    assert r["resultado"] == "conferida" and r["linhas"] == [com.prefixo(BLOCO.split("\n")[1])]
+    pc.lote = {"os": [_os("29093", "30029093")]}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 4000.0)
+    assert pc.resultados[0]["resultado"] == "gravada"
+    assert s.notas["30029093"] == "Pix\r\n\r\n" + BLOCO.replace("\n", "\r\n") + "\r\n" + mudada
+
+
 def test_gravacao_recusada_numa_os_do_diario_guarda_o_bloco_de_antes():
     """A refused save on an OS the journal already has: the journal keeps the block written before
     (the reading goes on comparing with it) and drops what was to be checked."""

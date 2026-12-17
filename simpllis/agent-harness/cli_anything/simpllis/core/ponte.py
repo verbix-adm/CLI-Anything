@@ -150,11 +150,13 @@ def _item(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
-                  cache: dict[str, Any], conhecidos: set[str] | None = None) -> dict[str, Any]:
+                  cache: dict[str, Any], conhecidos: set[str] | None = None,
+                  inteiras: str = "") -> dict[str, Any]:
     """One OS in the bridge format (never the device passcode: parsing drops it).
 
     ``conhecidos``: starts of the comment lines the bridge wrote on this OS (its journal), so a line
-    the seller typed in the same shape stays in ``defeito``.
+    the seller typed in the same shape stays in ``defeito``; ``inteiras``, the journal's block, so
+    what the seller wrote on one of the bridge's lines stays too.
     """
     os_ = ordens.montar(client, record, det, cache)
     status = mov.status_nome(record)
@@ -175,7 +177,7 @@ def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str,
         "telefone": _corta(os_.telefone, LIMITES["telefone"]),
         "aparelho": _corta(os_.aparelho, LIMITES["aparelho"]),
         # The technician's comments already live in Preço Certo: only what the seller wrote.
-        "defeito": _corta(comentarios.sem_bloco(os_.defeito or "", conhecidos), LIMITES["defeito"]),
+        "defeito": _corta(comentarios.sem_bloco(os_.defeito or "", conhecidos, inteiras), LIMITES["defeito"]),
         "vendedor": _corta(record.get("vendedor_nome"), LIMITES["vendedor"]),
         "itens": [_item(i) for i in (det.get("itens") or [])][:MAX_ITENS],
     }
@@ -238,7 +240,8 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
             continue
         d = (diario_comentarios or {}).get(chave)
         vistos[chave] = os_da_leitura(client, r, det, cache,
-                                      comentarios.conhecidos_do_diario(d) if d else None)
+                                      comentarios.conhecidos_do_diario(d) if d else None,
+                                      str(d.get("bloco") or "") if d else "")
         if observacoes is not None:
             observacoes[chave] = str(r.get("observacao") or "")
     _poda_cache(cache, {str(r.get("id_movimento")) for r in registros})

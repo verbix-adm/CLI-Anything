@@ -86,7 +86,12 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   reports. The rest of the notes stays as the seller wrote it; the notes print
   on the customer's quote. Only lines the bridge wrote count as the block,
   wherever they are (a line the seller types in the same shape stays, and one
-  typed between two comment lines stays too, right after the block). It never writes when the
+  typed between two comment lines stays too, right after the block; so do
+  words the seller types after a whole comment line, with no Enter at the end
+  of the notes, which go on their own line right after the block, and a
+  comment line the seller changed some other way, the comment going again in
+  the block; this needs the comment's full text, which the bridge has for the
+  live and deleted comments Preço Certo sends and its last block written). It never writes when the
   edit screen did not bring the notes field, when the notes came back empty
   but should have text, or when the seller's text has `<`, `>` or an emoji
   outside the basic Unicode plane, like 👍 (a save could cut it there; the
