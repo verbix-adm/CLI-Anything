@@ -298,6 +298,50 @@ def test_gravacao_sem_conferir_que_deu_certo_ou_nao_foi_segue_normal():
     assert s.notas["30029100"] == "Pix & cartão\r\n\r\n" + BLOCO.replace("\n", "\r\n")
 
 
+def test_primeira_gravacao_sem_resposta_tambem_e_conferida():
+    """The first save on an OS (nothing in the journal yet) went, but the POST failed after it: the
+    next round checks the seller's text too."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix & cartão"}, escapa=True)
+
+    def post_cai(req):
+        resp = s(req)
+        return httpx.Response(500, text="erro") if req.url.path == com.OBS_PATH else resp
+
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(post_cai), {}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0)
+    assert pc.resultados[0]["resultado"] == "erro" and len(s.gravacoes) == 1
+    assert diario["30029093"]["pendente"] is True
+    assert diario["30029093"]["vendedor"] == ["Pix & cartão", "Pix & cartão"]
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
+    assert diario["30029093"]["travada"] == "Pix &amp; cartão"
+
+
+def test_login_entre_a_gravacao_e_a_leitura_tambem_e_conferido():
+    """Simpllis asked for login after the save, before the read-back: the next round (after the login)
+    checks the seller's text too."""
+    pc = PrecoCerto({"os": [_os("29100", "30029100")]})
+    s = Simpllis({"30029100": "Pix & cartão"}, escapa=True)
+
+    def login_depois(req):
+        if req.url.path == movimentos.DETALHE_PATH and s.gravacoes:
+            return httpx.Response(200, text='<form><input type="password" name="senha"></form>',
+                                  headers={"content-type": "text/html"})
+        return s(req)
+
+    diario: dict = {}
+    logs: list = []
+    com.ciclo(URL, SEGREDO, _client(login_depois), {}, diario, transport=httpx.MockTransport(pc),
+              log=logs.append, agora=lambda: 1000.0)
+    assert "pediu login" in logs[-1] and pc.resultados == []
+    assert diario["30029100"]["pendente"] is True and "vendedor" in diario["30029100"]
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
+
+
 def test_os_travada_que_continua_vindo_nao_sai_do_diario():
     """Preço Certo keeps sending a locked OS (hourly): the journal keeps it past its 45 days, so the
     bridge never forgets the lock and writes over the seller's text again."""

@@ -476,6 +476,12 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                                   visto=visto, travada=travada if isinstance(travada, str) else None,
                                   vendedor=vendedor)
             except AuthRequired:
+                # A login in the middle of a save: the next reading still checks the seller's text.
+                if "vendedor" in visto:
+                    if movimento not in diario:
+                        anotar()
+                    diario[movimento].update(pendente=True, vendedor=visto["vendedor"], em=agora())
+                    salvar(diario)
                 raise
             except (httpx.HTTPError, SimpllisError) as exc:
                 erro: dict[str, Any] = {**base, "resultado": "erro", "erro": _erro(exc)}
@@ -492,7 +498,11 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                 # (A ``TextoMudou`` comes after a save, so the journal has this OS.) A save whose
                 # read-back failed leaves the seller's text it may have changed (``vendedor``), for
                 # the next reading to check; the reading that saw the notes takes it out. An OS still
-                # sent to the bridge stays in the journal (``em``), even locked with no write.
+                # sent to the bridge stays in the journal (``em``), even locked with no write. A first
+                # save that did not answer (the POST failed: it may still have gone) notes this block,
+                # so the next reading checks it too.
+                if "vendedor" in visto and movimento not in diario:
+                    anotar()
                 if movimento in diario:
                     if "linhas" in visto:
                         diario[movimento].pop("pendente", None)

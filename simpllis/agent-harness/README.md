@@ -97,8 +97,9 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   the block; a failed read sends a plain error, which does not clear the
   warning in Preço Certo, and a locked OS Preço Certo still sends stays in
   `ponte-comentarios.json` past its 45 days; otherwise notes that already
-  have the right block need no write and count as written). When the
-  read-back after a save fails, the next reading checks the seller's text:
+  have the right block need no write and count as written). When a save
+  cannot be checked (its answer or the read-back failed, or Simpllis asked
+  for login in between), the next reading checks the seller's text:
   anything but the text before the save or the one it sent (Simpllis may
   have changed it) stops the OS the same way. A failed write
   also reports which of its lines the notes had (`linhas`), but only when the
