@@ -258,7 +258,7 @@ def test_gravacao_sem_conferir_que_mudou_o_texto_trava_na_volta_seguinte():
     [r] = pc.resultados
     assert r["resultado"] == "erro" and "motivo" not in r and "linhas" not in r
     assert diario["30029093"]["sem_conferir"] == {"vendedor": ["Pix & cartão", "Pix & cartão"],
-                                                  "linhas": sorted(K)}
+                                                  "antes": "", "mandado": BLOCO}
     assert diario["30029093"]["pendente"] is True and "travada" not in diario["30029093"]
     s.cai_depois.clear()
     pc.resultados.clear()
@@ -344,53 +344,128 @@ def test_login_entre_a_gravacao_e_a_leitura_tambem_e_conferido():
 
 
 def test_gravacao_que_parou_no_meio_por_qualquer_motivo_tambem_e_conferida():
-    """The save went, but something unexpected stopped the round before the read-back (here the
-    answer to the save was not JSON; the process could also have been closed): what to check was
-    noted before the save, so the next round still sees the changed seller's text."""
-    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
-    s = Simpllis({"30029093": "Pix & cartão"}, escapa=True)
+    """The save went, but something unexpected stopped it before the read-back (here the answer to
+    the save was not JSON; the process could also have been closed): what to check was noted before
+    the save, so the next round still sees the changed seller's text. The other OS of the round go on."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093"), _os("29100", "30029100", ids=(ID2,))]})
+    s = Simpllis({"30029093": "Pix & cartão", "30029100": MODELO}, escapa=True)
 
     def resposta_quebrada(req):
         resp = s(req)
-        if req.url.path == com.OBS_PATH:
+        if req.url.path == com.OBS_PATH and "30029093" in req.content.decode():
             return httpx.Response(200, text="Notice: x []", headers={"content-type": "application/json"})
         return resp
 
     diario: dict = {}
-    with pytest.raises(ValueError):
-        com.ciclo(URL, SEGREDO, _client(resposta_quebrada), {}, diario, transport=httpx.MockTransport(pc),
-                  agora=lambda: 1000.0)
-    assert len(s.gravacoes) == 1 and diario["30029093"]["pendente"] is True
+    com.ciclo(URL, SEGREDO, _client(resposta_quebrada), {}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0)
+    assert [(r["numero"], r["resultado"]) for r in pc.resultados] == [("29093", "erro"), ("29100", "gravada")]
+    assert diario["30029093"]["pendente"] is True and "sem_conferir" in diario["30029093"]
+    pc.lote = {"os": [_os("29093", "30029093")]}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["motivo"] == "texto_mudou"
+    assert [g[0] for g in s.gravacoes] == ["30029093", "30029100"]
+
+
+def test_gravacao_sem_conferir_que_cortou_o_texto_trava():
+    """A save that cut the text (at a character, say) takes the bridge's lines with it when the cut
+    is in the seller's text; with the block in the middle, the seller's text after it goes. Either
+    way the next round stops the OS instead of writing the block on top."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "retira sábado ~ às 10h"}, corta="~", cai_depois={"30029093"})
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    assert s.notas["30029093"] == "retira sábado "
+    s.cai_depois.clear()
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
+
+    l1 = BLOCO.split("\n")[1]
+    velho = com.CABECALHO + "\n" + l1
+    meio = "pix\r\n\r\n" + velho.replace("\n", "\r\n") + "\r\nretira ~ às 10h"
+    pc = PrecoCerto({"os": [_os("29100", "30029100")]})
+    s = Simpllis({"30029100": meio}, corta="~", cai_depois={"30029100"})
+    diario = {"30029100": {"numero": "29100", "bloco": velho, "prefixos": sorted(com.prefixos(velho)),
+                           "em": 900.0}}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    s.cai_depois.clear()
+    pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
     assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
 
 
-def test_gravacao_que_nao_foi_nao_trava_quando_o_vendedor_mexe():
-    """The save did not go (Simpllis asked for login, or kept failing) and the seller edited the
-    notes meanwhile: the bridge's new lines are not there, so the change is the seller's, and the
-    bridge just writes."""
-    for nao_foi in (401, 500):
+def test_gravacao_recusada_nao_fica_para_conferir():
+    """Simpllis asked for login (or answered 4xx) to the save: it surely did not go, so a seller's
+    edit meanwhile does not stop the OS."""
+    for recusa_com in (401, 422):
         pc = PrecoCerto({"os": [_os("29093", "30029093")]})
         s = Simpllis({"30029093": "Pix"})
 
-        def recusa(req, nao_foi=nao_foi):
+        def recusa(req, recusa_com=recusa_com):
             if req.url.path == com.OBS_PATH:
-                return httpx.Response(nao_foi, text="erro")
+                return httpx.Response(recusa_com, text="erro")
             return s(req)
 
         diario: dict = {}
-        try:
-            com.ciclo(URL, SEGREDO, _client(recusa), {}, diario, transport=httpx.MockTransport(pc),
-                      agora=lambda: 1000.0)
-        except com.SimpllisError:
-            pass
-        assert "sem_conferir" in diario["30029093"], nao_foi
+        com.ciclo(URL, SEGREDO, _client(recusa), {}, diario, transport=httpx.MockTransport(pc),
+                  agora=lambda: 1000.0)
+        assert "sem_conferir" not in diario["30029093"], recusa_com
         s.notas["30029093"] = "Pix\r\nPago 17/12"
         pc.resultados.clear()
         com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
-        assert pc.resultados[0]["resultado"] == "gravada", nao_foi
+        assert pc.resultados[0]["resultado"] == "gravada", recusa_com
         assert s.notas["30029093"] == "Pix\r\nPago 17/12\r\n\r\n" + BLOCO.replace("\n", "\r\n")
-        assert "sem_conferir" not in diario["30029093"] and "travada" not in diario["30029093"]
+
+
+def test_gravacao_sem_conferir_com_o_bloco_de_antes_la_nao_foi():
+    """A save with no answer (500) that did not go: the notes still have the block from before (not
+    the one sent), so a seller's edit meanwhile is theirs and the bridge just writes. Without a block
+    before (the first comment) nothing shows the save did not go, and the OS stops to be checked."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    velho = com.CABECALHO + "\n" + l1
+    casos = [
+        # A comment added.
+        ("Pix\r\n\r\n" + velho.replace("\n", "\r\n"), velho, BLOCO),
+        # The last comment taken out.
+        ("Pix\r\n\r\n" + velho.replace("\n", "\r\n"), velho, ""),
+        # Only the seller's line typed inside the block moves out of it.
+        ("Pix\r\n\r\n" + "\r\n".join([com.CABECALHO, l1, "cliente aprovou", l2]), BLOCO, BLOCO),
+    ]
+    for notas, no_diario, bloco in casos:
+        pc = PrecoCerto({"os": [_os("29093", "30029093", bloco=bloco)]})
+        s = Simpllis({"30029093": notas})
+
+        def cai(req):
+            if req.url.path == com.OBS_PATH:
+                return httpx.Response(500, text="erro")
+            return s(req)
+
+        diario: dict = {"30029093": {"numero": "29093", "bloco": no_diario,
+                                     "prefixos": sorted(com.prefixos(BLOCO)), "em": 900.0}}
+        com.ciclo(URL, SEGREDO, _client(cai), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+        assert "sem_conferir" in diario["30029093"]
+        s.notas["30029093"] = "Pago 17/12\r\n" + notas
+        pc.resultados.clear()
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+        assert pc.resultados[0]["resultado"] == "gravada", (notas, bloco)
+        assert com.normal(com.bloco_de(s.notas["30029093"], com.prefixos(BLOCO))) == com.normal(bloco)
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": "Pix"})
+
+    def cai_primeira(req):
+        if req.url.path == com.OBS_PATH:
+            return httpx.Response(500, text="erro")
+        return s(req)
+
+    diario = {}
+    com.ciclo(URL, SEGREDO, _client(cai_primeira), {}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 1000.0)
+    s.notas["30029093"] = "Pix\r\nPago 17/12"
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert pc.resultados[0]["motivo"] == "texto_mudou"
 
 
 def test_os_travada_que_continua_vindo_nao_sai_do_diario():

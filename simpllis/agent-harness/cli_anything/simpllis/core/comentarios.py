@@ -241,8 +241,8 @@ def ler_observacao(client: SimpllisClient, movimento: str, tem_texto: bool = Fal
 def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[str],
            tem_texto: bool = False, mandou: Callable[[], None] | None = None,
            visto: dict[str, Any] | None = None, travada: str | None = None,
-           sem_conferir: dict[str, list[str]] | None = None,
-           vai: Callable[[dict[str, list[str]]], None] | None = None) -> bool:
+           sem_conferir: dict[str, Any] | None = None,
+           vai: Callable[[dict[str, Any] | None], None] | None = None) -> bool:
     """Put ``bloco`` in the notes of the OS; True when the notes had to change.
 
     ``conhecidos``: starts of lines the bridge may have written there before (the new block's are
@@ -255,41 +255,54 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     it, nothing is written and nothing counts as written, not even notes that already have the
     block (Preço Certo keeps telling the Bancada to check the notes until someone edits them).
     ``sem_conferir``: a save that was never read back (it may or may not have gone): ``vendedor``,
-    the seller's text before it and the one it sent, and ``linhas``, the bridge's lines it sent.
-    When the notes have those lines (the save went) and the seller's text is neither, Simpllis may
-    have changed it: the OS stops like ``travada``. ``vai`` gets that, for the next reading, before
-    each save (``visto["sem_conferir"]`` too, until the notes are read back), so any failure after
-    it, even the process stopping, leaves it noted. Otherwise notes already right need no write, so
-    they count as written.
+    the seller's text before it and the one it sent, and the block before it (``antes``) and the
+    one it sent (``mandado``). A seller's text that is neither may be Simpllis's doing (a cut or an
+    escape, which can also take the bridge's lines with it): the OS stops like ``travada``, unless
+    the notes still have the block from before, not empty and not the one sent (then the save did
+    not go, and the change is someone else's). ``vai`` gets that, for the next reading, before each
+    save (``visto["sem_conferir"]`` too, until the notes are read back), so any failure after it,
+    even the process stopping, leaves it noted; ``vai(None)`` when Simpllis surely refused the save
+    (login, or a 4xx answer). Otherwise notes already right need no write, so they count as written.
     """
     if not bloco_valido(bloco):
         raise SimpllisError("comentários fora do formato")
-    conhecidos = conhecidos | prefixos(bloco) | set(sem_conferir["linhas"] if sem_conferir else ())
+    conhecidos = conhecidos | prefixos(bloco)
+    if sem_conferir is not None:
+        conhecidos |= prefixos(sem_conferir["antes"], sem_conferir["mandado"])
     atual = ler_observacao(client, movimento, tem_texto)
-    presentes = linhas_presentes(atual, conhecidos)
     if visto is not None:
-        visto["linhas"] = presentes
+        visto["linhas"] = linhas_presentes(atual, conhecidos)
     novo = trocar_bloco(atual, bloco, conhecidos)
     vendedor = normal(sem_bloco(atual, conhecidos))
     if travada is not None and vendedor == travada:
         raise TextoMudou("o Simpllis mudou o texto do vendedor numa gravação; não gravo mais nesta OS "
                          "até alguém mexer nas observações", travada)
-    if (sem_conferir is not None and vendedor not in sem_conferir["vendedor"]
-            and set(presentes) == set(sem_conferir["linhas"])):
-        raise TextoMudou("o texto do vendedor mudou numa gravação que não consegui conferir; não gravo "
-                         "mais nesta OS até alguém mexer nas observações", vendedor)
+    if sem_conferir is not None and vendedor not in sem_conferir["vendedor"]:
+        antes = sem_conferir["antes"]
+        if not (antes and antes != sem_conferir["mandado"] and normal(bloco_de(atual, conhecidos)) == antes):
+            raise TextoMudou("o texto do vendedor mudou numa gravação que não consegui conferir; não "
+                             "gravo mais nesta OS até alguém mexer nas observações", vendedor)
     if normal(novo) == normal(atual):
         return False
     if ARRISCADO.search(sem_bloco(atual, conhecidos)):
         raise TextoDoVendedor("as observações do vendedor têm < > ou emoji; não mexi para não cortar o texto")
     indo = {"vendedor": [vendedor, normal(sem_bloco(novo, conhecidos))],
-            "linhas": linhas_presentes(novo, conhecidos)}
+            "antes": normal(bloco_de(atual, conhecidos)), "mandado": normal(bloco_de(novo, conhecidos))}
     if visto is not None:
         visto.pop("linhas", None)
         visto["sem_conferir"] = indo
     if vai:
         vai(indo)
-    client.request("POST", OBS_PATH, data={"id_movimento": movimento, "obs_movimento": novo})
+    try:
+        client.request("POST", OBS_PATH, data={"id_movimento": movimento, "obs_movimento": novo})
+    except (AuthRequired, SimpllisHTTPError) as exc:
+        # A login or a 4xx: Simpllis surely did not take it, so there is nothing to check later.
+        if isinstance(exc, AuthRequired) or 400 <= exc.status < 500:
+            if visto is not None:
+                visto.pop("sem_conferir", None)
+            if vai:
+                vai(None)
+        raise
     if mandou:
         mandou()
     # Empty notes are right when the block was all there was and it came out.
@@ -382,12 +395,13 @@ def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloc
     diario[movimento] = d
 
 
-def _sem_conferir(d: dict[str, Any] | None) -> dict[str, list[str]] | None:
+def _sem_conferir(d: dict[str, Any] | None) -> dict[str, Any] | None:
     """The journal's save never read back (``gravar``), when well formed."""
     v = (d or {}).get("sem_conferir")
-    if isinstance(v, dict) and all(isinstance(v.get(k), list) and all(isinstance(x, str) for x in v[k])
-                                   for k in ("vendedor", "linhas")):
-        return {"vendedor": list(v["vendedor"]), "linhas": list(v["linhas"])}
+    if (isinstance(v, dict) and isinstance(v.get("vendedor"), list)
+            and all(isinstance(x, str) for x in v["vendedor"])
+            and isinstance(v.get("antes"), str) and isinstance(v.get("mandado"), str)):
+        return {"vendedor": list(v["vendedor"]), "antes": v["antes"], "mandado": v["mandado"]}
     return None
 
 
@@ -492,8 +506,13 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                     diario[movimento].update(pendente=True, sem_conferir=visto["sem_conferir"])
                 salvar(diario)
 
-            def vai(indo: dict[str, list[str]], movimento: str = movimento, numero: str = numero,
+            def vai(indo: dict[str, Any] | None, movimento: str = movimento, numero: str = numero,
                     bloco: str = bloco, conhecidos: set[str] = conhecidos) -> None:
+                if indo is None:
+                    if movimento in diario:
+                        diario[movimento].pop("sem_conferir", None)
+                        salvar(diario)
+                    return
                 if movimento not in diario:
                     _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora())
                 diario[movimento].update(pendente=True, sem_conferir=indo, em=agora())
@@ -506,7 +525,8 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                                   sem_conferir=_sem_conferir(diario.get(movimento)), vai=vai)
             except AuthRequired:
                 raise
-            except (httpx.HTTPError, SimpllisError) as exc:
+            except (httpx.HTTPError, SimpllisError, ValueError) as exc:
+                # (``ValueError``: an answer that did not parse; the other OS go on.)
                 erro: dict[str, Any] = {**base, "resultado": "erro", "erro": _erro(exc)}
                 if getattr(exc, "motivo", None):
                     erro["motivo"] = exc.motivo

@@ -99,11 +99,13 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   `ponte-comentarios.json` past its 45 days; otherwise notes that already
   have the right block need no write and count as written). Before each
   save, `ponte-comentarios.json` notes what to check if the save is never
-  read back (any failure after it, even the program closing): when the next
-  reading finds the bridge's new lines there (the save went) and the
-  seller's text is neither the one before nor the one sent (Simpllis may
-  have changed it), the OS stops the same way; without those lines the save
-  did not go, and the bridge just writes. A failed write
+  read back (any failure after it, even the program closing; not a save
+  Simpllis surely refused, with a login or a 4xx answer): when the next
+  reading finds the seller's text neither the one before nor the one sent
+  (Simpllis may have cut or escaped it, taking the bridge's lines along),
+  the OS stops the same way, unless the notes still have the block from
+  before, not empty and not the one sent (the save did not go: the change
+  is someone else's, and the bridge just writes). A failed write
   also reports which of its lines the notes had (`linhas`), but only when the
   notes were read after the save (or nothing was saved).
   `ponte-comentarios.json` keeps the last block written on each OS (on a
