@@ -247,8 +247,10 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     added here). Saves like the Simpllis page (form ``id_movimento`` + ``obs_movimento``) and reads
     the notes back: they must be exactly what was sent. ``mandou`` runs once Simpllis took the save,
     before the read-back (the block may be there even if the read-back fails). ``visto`` gets
-    ``linhas``: the bridge's lines in the notes as last read. ``travada``: the seller's text left
-    when Simpllis changed it on an earlier save; while the notes still have it, nothing is written.
+    ``linhas``: the bridge's lines in the notes as last read, only when that read shows them as they
+    are (none after a save whose read-back failed: the save may or may not have gone). ``travada``:
+    the seller's text left when Simpllis changed it on an earlier save; while the notes still have
+    it, nothing is written (notes already right need no write, so they count as written).
     """
     if not bloco_valido(bloco):
         raise SimpllisError("comentários fora do formato")
@@ -256,14 +258,16 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     atual = ler_observacao(client, movimento, tem_texto)
     if visto is not None:
         visto["linhas"] = linhas_presentes(atual, conhecidos)
-    if travada is not None and normal(sem_bloco(atual, conhecidos)) == travada:
-        raise TextoMudou("o Simpllis mudou o texto do vendedor numa gravação; não gravo mais nesta OS "
-                         "até alguém mexer nas observações", travada)
     novo = trocar_bloco(atual, bloco, conhecidos)
     if normal(novo) == normal(atual):
         return False
+    if travada is not None and normal(sem_bloco(atual, conhecidos)) == travada:
+        raise TextoMudou("o Simpllis mudou o texto do vendedor numa gravação; não gravo mais nesta OS "
+                         "até alguém mexer nas observações", travada)
     if ARRISCADO.search(sem_bloco(atual, conhecidos)):
         raise TextoDoVendedor("as observações do vendedor têm < > ou emoji; não mexi para não cortar o texto")
+    if visto is not None:
+        visto.pop("linhas", None)
     client.request("POST", OBS_PATH, data={"id_movimento": movimento, "obs_movimento": novo})
     if mandou:
         mandou()
@@ -340,11 +344,19 @@ def conhecidos_do_diario(d: dict[str, Any] | None) -> set[str]:
 
 
 def _anotar(diario: dict[str, dict[str, Any]], movimento: str, numero: str, bloco: str,
-            conhecidos: set[str], agora: float) -> None:
+            conhecidos: set[str], agora: float, escreveu: bool = True) -> None:
     """The block now on the OS. An empty one stays noted too: a save that brings back an old block
-    is then cleaned up."""
-    todos = sorted(conhecidos | conhecidos_do_diario(diario.get(movimento)))[-DIARIO_PREFIXOS:]
-    diario[movimento] = {"numero": numero, "bloco": bloco, "prefixos": todos, "em": agora}
+    is then cleaned up. When Preço Certo was last told of a change (``conferida``) stays, so it
+    hears at most every 30 minutes; ``escreveu=False`` (the notes were already right) also keeps
+    ``travada``: only a write shows the seller's text took a save."""
+    antes = diario.get(movimento) or {}
+    todos = sorted(conhecidos | conhecidos_do_diario(antes))[-DIARIO_PREFIXOS:]
+    d: dict[str, Any] = {"numero": numero, "bloco": bloco, "prefixos": todos, "em": agora}
+    if antes.get("conferida"):
+        d["conferida"] = antes["conferida"]
+    if not escreveu and isinstance(antes.get("travada"), str):
+        d["travada"] = antes["travada"]
+    diario[movimento] = d
 
 
 def _podar(diario: dict[str, dict[str, Any]], agora: float) -> None:
@@ -358,7 +370,8 @@ def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vis
     """Blocks a save in Simpllis erased or changed (seen in this minute's reading): one ``conferida``
     line per OS for Preço Certo, with the bridge's lines that are there now. Preço Certo then sends
     again what is missing (and takes out a deleted comment the old notes brought back), and the
-    Bancada says so. At most once every 30 minutes per OS.
+    Bancada says so. At most once every 30 minutes per OS, and once per change: the same notes
+    (a seller's line inside the block, every comment still there) are not told again.
 
     ``vistas``: movimentos Preço Certo sent in this round (written or not): their block is the one
     Preço Certo has now, not the journal's.
@@ -375,11 +388,12 @@ def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vis
         # The reading's notes come from the sales list (maybe with HTML entities): only a block
         # really missing or different counts; the write itself compares exactly.
         lido = html.unescape(bloco_de(observacoes[movimento], conhecidos))
-        if normal(lido) == normal(html.unescape(d["bloco"])):
+        if normal(lido) == normal(html.unescape(d["bloco"])) or normal(lido) == d.get("contado"):
             continue
         if agora - float(d.get("conferida") or 0) < CURA_ESPERA_S:
             continue
         d["conferida"] = agora
+        d["contado"] = normal(lido)
         linhas.append({"resultado": "conferida", "numero": d["numero"], "movimento": movimento,
                        "linhas": linhas_presentes(observacoes[movimento], conhecidos)})
         log(f"Os comentários da OS {d['numero']} mudaram nas observações (a OS foi salva por cima); "
@@ -420,15 +434,16 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                 diario.get(movimento))
             tem_texto = bool(item.get("observacao")) or bool((observacoes.get(movimento) or "").strip())
             def anotar(movimento: str = movimento, numero: str = numero, bloco: str = bloco,
-                       conhecidos: set[str] = conhecidos) -> None:
-                _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora())
+                       conhecidos: set[str] = conhecidos, escreveu: bool = True) -> None:
+                _anotar(diario, movimento, numero, bloco, conhecidos | prefixos(bloco), agora(),
+                        escreveu)
                 salvar(diario)
 
             visto: dict[str, Any] = {}
             travada = (diario.get(movimento) or {}).get("travada")
             try:
-                gravar(client, movimento, bloco, conhecidos, tem_texto, mandou=anotar, visto=visto,
-                       travada=travada if isinstance(travada, str) else None)
+                escreveu = gravar(client, movimento, bloco, conhecidos, tem_texto, mandou=anotar,
+                                  visto=visto, travada=travada if isinstance(travada, str) else None)
             except AuthRequired:
                 raise
             except (httpx.HTTPError, SimpllisError) as exc:
@@ -450,7 +465,7 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, observacoes: dic
                 continue
             resultados.append({**base, "resultado": "gravada", "movimento": movimento})
             conta["gravadas"] += 1
-            anotar()
+            anotar(escreveu=escreveu)
         conferidas = conferir(observacoes, diario, vistas, agora(), log)
         resultados.extend(conferidas)
         conta["conferidas"] = len(conferidas)

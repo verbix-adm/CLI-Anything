@@ -118,8 +118,9 @@ class Simpllis:
     """Mock of the OS edit screen (notes field) and of the notes update, keeping the notes."""
 
     def __init__(self, notas: dict[str, str], *, sem_campo=(), nao_guarda=(), falha=(), extra=None, corta=None,
-                 escapa=False):
+                 escapa=False, cai_depois=()):
         self.notas = dict(notas)
+        self.cai_depois = set(cai_depois)  # the screen fails once the notes were saved
         self.escapa = escapa  # a save that HTML-escapes the text
         self.extra = extra or {}
         self.sem_campo, self.nao_guarda, self.falha = set(sem_campo), set(nao_guarda), set(falha)
@@ -129,7 +130,7 @@ class Simpllis:
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if req.url.path == movimentos.DETALHE_PATH:
             mid = str(json.loads(req.content)["id"])
-            if mid in self.falha:
+            if mid in self.falha or (mid in self.cai_depois and any(g[0] == mid for g in self.gravacoes)):
                 return httpx.Response(500, text="erro")
             campo = "" if mid in self.sem_campo else (
                 '<input type="hidden" id="observacaoMovimento" name="observacao_movimento" '
@@ -203,9 +204,16 @@ def test_simpllis_que_mudou_o_texto_trava_a_os_ate_mexerem_nas_observacoes():
     assert r["resultado"] == "erro" and r["motivo"] == "texto_mudou"
     assert r["movimento"] == "30029093" and r["linhas"] == sorted(K)
     assert diario["30029093"]["travada"] == "Pix &amp; cartão" and len(s.gravacoes) == 1
-    # Next time Preço Certo asks: nothing is written, same reason.
+    # Next time Preço Certo asks the same: the block is already there, so it counts as written
+    # (nothing is written, and the OS stays locked).
     pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+    assert len(s.gravacoes) == 1 and pc.resultados[0]["resultado"] == "gravada"
+    assert diario["30029093"]["travada"] == "Pix &amp; cartão"
+    # A new comment: nothing is written, same reason.
+    pc.lote = {"os": [_os("29093", "30029093", bloco=BLOCO + "\n17/12 16:00 Pedro: pronto")]}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2100.0)
     assert len(s.gravacoes) == 1 and pc.resultados[0]["motivo"] == "texto_mudou"
     # The reading does not send a "conferida" for it either (Preço Certo already knows).
     pc.lote = {"os": []}
@@ -497,3 +505,59 @@ def test_falha_nos_comentarios_nao_estraga_a_leitura():
                        client_factory=lambda: _client(_simpllis(pages, detalhes)),
                        transport=httpx.MockTransport(preco_certo)) == "ok"
     assert "Comentários: não consegui falar com o Preço Certo" in logs[-1]
+
+
+def test_leitura_que_falhou_depois_de_gravar_nao_diz_linhas_velhas():
+    """The save may have gone (a comment deleted meanwhile may be in the notes now): the lines read
+    before it are not sent, so Preço Certo does not take that comment as never written."""
+    pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+    s = Simpllis({"30029093": MODELO}, cai_depois={"30029093"})
+    conta = com.ciclo(URL, SEGREDO, _client(s), {}, {}, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    assert conta["erros"] == 1 and len(s.gravacoes) == 1
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and "linhas" not in r and "movimento" not in r
+
+
+def test_aviso_ao_preco_certo_espera_30_minutos_mesmo_depois_de_gravar():
+    """Telling Preço Certo leads to a write; the old page saved over it again is not told (and so
+    not rewritten) until 30 minutes passed since the last time."""
+    pc = PrecoCerto({"os": []})
+    s = Simpllis({"30029093": MODELO})
+    diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 10_000.0)
+    assert [r["resultado"] for r in pc.resultados] == ["conferida"]
+    # Preço Certo sends the block again: written.
+    pc.lote = {"os": [_os("29093", "30029093")]}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 10_060.0)
+    assert [r["resultado"] for r in pc.resultados] == ["gravada"]
+    assert diario["30029093"]["conferida"] == 10_000.0
+    # The old page saves over it again: not told before the 30 minutes.
+    pc.lote = {"os": []}
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 10_120.0)
+    assert pc.resultados == []
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": MODELO}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 10_000.0 + com.CURA_ESPERA_S + 1)
+    assert [r["resultado"] for r in pc.resultados] == ["conferida"]
+
+
+def test_mesma_mudanca_nas_observacoes_e_contada_uma_vez():
+    """A seller line typed inside the block, every comment still there: Preço Certo hears it once
+    (it has nothing to send again), not every 30 minutes; a new change is told again."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    obs = "\r\n".join([MODELO, "", com.CABECALHO, l1, "cliente aprovou", l2])
+    pc = PrecoCerto({"os": []})
+    s = Simpllis({"30029093": obs})
+    diario = {"30029093": {"numero": "29093", "bloco": BLOCO, "em": 1.0}}
+    for agora in (10_000.0, 10_000.0 + com.CURA_ESPERA_S + 1, 10_000.0 + 3 * com.CURA_ESPERA_S):
+        com.ciclo(URL, SEGREDO, _client(s), {"30029093": obs}, diario, transport=httpx.MockTransport(pc),
+                  agora=lambda agora=agora: agora)
+    assert len(pc.resultados) == 1 and pc.resultados[0]["linhas"] == sorted(K)
+    # The seller's line went and so did a comment: that is new.
+    outro = "\r\n".join([MODELO, "", com.CABECALHO, l1])
+    com.ciclo(URL, SEGREDO, _client(s), {"30029093": outro}, diario, transport=httpx.MockTransport(pc),
+              agora=lambda: 10_000.0 + 4 * com.CURA_ESPERA_S)
+    assert len(pc.resultados) == 2 and pc.resultados[1]["linhas"] == [com.prefixo(l1)]
