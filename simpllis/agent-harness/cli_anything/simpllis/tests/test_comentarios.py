@@ -204,12 +204,14 @@ def test_simpllis_que_mudou_o_texto_trava_a_os_ate_mexerem_nas_observacoes():
     assert r["resultado"] == "erro" and r["motivo"] == "texto_mudou"
     assert r["movimento"] == "30029093" and r["linhas"] == sorted(K)
     assert diario["30029093"]["travada"] == "Pix &amp; cartão" and len(s.gravacoes) == 1
-    # Next time Preço Certo asks the same: the block is already there, so it counts as written
-    # (nothing is written, and the OS stays locked).
+    # Next time Preço Certo asks the same: the block is already there, but the seller's text is still
+    # the changed one, so it does not count as written (Preço Certo keeps the warning) and nothing is
+    # written.
     pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
-    assert len(s.gravacoes) == 1 and pc.resultados[0]["resultado"] == "gravada"
-    assert diario["30029093"]["travada"] == "Pix &amp; cartão"
+    [r] = pc.resultados
+    assert r["resultado"] == "erro" and r["motivo"] == "texto_mudou" and r["linhas"] == sorted(K)
+    assert len(s.gravacoes) == 1 and diario["30029093"]["travada"] == "Pix &amp; cartão"
     # A new comment: nothing is written, same reason.
     pc.lote = {"os": [_os("29093", "30029093", bloco=BLOCO + "\n17/12 16:00 Pedro: pronto")]}
     pc.resultados.clear()
@@ -231,6 +233,18 @@ def test_simpllis_que_mudou_o_texto_trava_a_os_ate_mexerem_nas_observacoes():
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 9000.0)
     assert pc.resultados[0]["resultado"] == "gravada" and "travada" not in diario["30029093"]
     assert s.notas["30029093"] == "Pix e cartão\r\n\r\nComentários do técnico:\r\n17/12 14:32 Pedro: troquei a tela"
+
+
+def test_os_travada_com_o_bloco_certo_conta_como_gravada_depois_que_mexem():
+    """Notes that already have the block count as written only once the seller's text is no longer the
+    one Simpllis changed."""
+    obs = "Pix &amp; cartão\r\n\r\n" + BLOCO.replace("\n", "\r\n")
+    s = Simpllis({"1": obs})
+    with pytest.raises(com.TextoMudou):
+        com.gravar(_client(s), "1", BLOCO, set(), travada="Pix &amp; cartão")
+    s.notas["1"] = obs.replace("&amp;", "e")
+    assert com.gravar(_client(s), "1", BLOCO, set(), travada="Pix &amp; cartão") is False
+    assert s.gravacoes == []
 
 
 def test_tirar_o_ultimo_comentario_das_observacoes_so_com_o_bloco():
@@ -589,15 +603,16 @@ def test_aviso_que_nao_chegou_ao_preco_certo_vai_de_novo():
 
 
 def test_os_travada_que_perdeu_o_bloco_tambem_avisa():
-    """Simpllis changed the seller's text on a save (the OS is locked), then the block was already
-    right, so Preço Certo took the comments as written. When an old page erases the block, Preço
-    Certo hears it like on any other OS (sending again brings back the reason)."""
+    """Simpllis changed the seller's text on a save (the OS is locked; the next round, with the block
+    already right, still reports the reason). When an old page erases the block, Preço Certo hears
+    it like on any other OS (sending again brings back the reason)."""
     pc = PrecoCerto({"os": [_os("29093", "30029093")]})
     s = Simpllis({"30029093": 'Pix & cartão'}, escapa=True)
     diario: dict = {}
     for agora in (1000.0, 2000.0):
         com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda a=agora: a)
-    assert [r["resultado"] for r in pc.resultados] == ["erro", "gravada"] and diario["30029093"].get("travada")
+    assert [r.get("motivo") for r in pc.resultados] == ["texto_mudou", "texto_mudou"]
+    assert diario["30029093"].get("travada")
     pc.lote = {"os": []}
     pc.resultados.clear()
     com.ciclo(URL, SEGREDO, _client(s), {"30029093": "Pix &amp; cartão"}, diario,

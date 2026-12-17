@@ -250,7 +250,9 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     ``linhas``: the bridge's lines in the notes as last read, only when that read shows them as they
     are (none after a save whose read-back failed: the save may or may not have gone). ``travada``:
     the seller's text left when Simpllis changed it on an earlier save; while the notes still have
-    it, nothing is written (notes already right need no write, so they count as written).
+    it, nothing is written and nothing counts as written, not even notes that already have the
+    block (Preço Certo keeps telling the Bancada to check the notes until someone edits them).
+    Otherwise notes already right need no write, so they count as written.
     """
     if not bloco_valido(bloco):
         raise SimpllisError("comentários fora do formato")
@@ -259,11 +261,11 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
     if visto is not None:
         visto["linhas"] = linhas_presentes(atual, conhecidos)
     novo = trocar_bloco(atual, bloco, conhecidos)
-    if normal(novo) == normal(atual):
-        return False
     if travada is not None and normal(sem_bloco(atual, conhecidos)) == travada:
         raise TextoMudou("o Simpllis mudou o texto do vendedor numa gravação; não gravo mais nesta OS "
                          "até alguém mexer nas observações", travada)
+    if normal(novo) == normal(atual):
+        return False
     if ARRISCADO.search(sem_bloco(atual, conhecidos)):
         raise TextoDoVendedor("as observações do vendedor têm < > ou emoji; não mexi para não cortar o texto")
     if visto is not None:
@@ -386,8 +388,8 @@ def conferir(observacoes: dict[str, str], diario: dict[str, dict[str, Any]], vis
         if len(linhas) >= CURAS_POR_VEZ:
             break
         # ``pendente``: the last write of Preço Certo's block failed (it knows; the journal's is
-        # older). A ``travada`` OS is told too: Preço Certo may take its block as written (notes that
-        # were already right), and sending it again brings back the reason.
+        # older). A ``travada`` OS is told too: an old page can still erase its block, and sending
+        # it again brings back the reason.
         if movimento in vistas or movimento not in observacoes or d.get("pendente"):
             continue
         conhecidos = conhecidos_do_diario(d)
