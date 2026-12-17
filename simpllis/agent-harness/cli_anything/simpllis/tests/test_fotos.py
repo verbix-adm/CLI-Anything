@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -52,11 +53,27 @@ def _foto(fid, movimento="30029093", numero="29093", url=None):
             "bytes": len(JPEG)}
 
 
-def _simpllis_fotos(subidas: list, respostas=None, removidas=None):
-    """Mock of the two Simpllis photo calls, as the "Imagens da venda" window does them."""
+def _simpllis_fotos(subidas: list, respostas=None, removidas=None, venda=None, lista_falha=None):
+    """Mock of the Simpllis photo calls, as the "Imagens da venda" window does them.
+
+    ``venda`` (movimento → photos) is what ``fotosMovimento`` lists; an upload adds to it. Each item
+    of ``respostas`` answers one upload: an ``httpx.Response`` (the photo is not kept), ``"perdida"``
+    (kept, then the answer times out), ``"perdida500"`` (kept, then HTTP 500) or ``"caiu"`` (the
+    connection drops before Simpllis gets it). ``lista_falha`` (a list of booleans, one per listing)
+    makes a listing fail.
+    """
     respostas = list(respostas or [])
+    venda = venda if venda is not None else {}
+    lista_falha = lista_falha if lista_falha is not None else []
 
     def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == fotos.FOTOS_PATH:
+            assert req.method == "GET"
+            if lista_falha and lista_falha.pop(0):
+                raise httpx.ReadTimeout("sem resposta", request=req)
+            mov = req.url.params["id_movimento"]
+            return httpx.Response(200, json={"fotos": list(venda.get(mov, [])), "usado_bytes": 0,
+                                             "limite_bytes": 10485760})
         if req.url.path == fotos.INSERE_PATH:
             ctype = req.headers["content-type"]
             assert ctype.startswith("multipart/form-data"), ctype
@@ -65,9 +82,18 @@ def _simpllis_fotos(subidas: list, respostas=None, removidas=None):
             assert JPEG in corpo
             movimento = corpo.split(b'name="id_movimento"\r\n\r\n')[1].split(b"\r\n")[0].decode()
             subidas.append(movimento)
-            if respostas:
-                return respostas.pop(0)
-            return httpx.Response(200, json={"foto": f"f{len(subidas)}.jpg", "tamanho": len(JPEG)})
+            resposta = respostas.pop(0) if respostas else None
+            if resposta == "caiu":
+                raise httpx.ConnectError("caiu", request=req)
+            if isinstance(resposta, httpx.Response):
+                return resposta
+            foto = {"foto": f"f{len(subidas)}.jpg", "tamanho": len(JPEG)}
+            venda.setdefault(movimento, []).append(foto)
+            if resposta == "perdida":
+                raise httpx.ReadTimeout("sem resposta", request=req)
+            if resposta == "perdida500":
+                return httpx.Response(500, text="erro")
+            return httpx.Response(200, json=foto)
         if req.url.path == fotos.REMOVE_PATH:
             assert req.headers["content-type"].startswith("application/x-www-form-urlencoded")
             (removidas if removidas is not None else []).append(req.content.decode())
@@ -109,6 +135,88 @@ def test_resposta_perdida_nao_sobe_a_foto_duas_vezes():
     assert conta["enviadas"] == 0
     assert pc.resultados == [{"id": ID1, "resultado": "enviada", "movimento": "30029093", "foto": "f1.jpg"}]
     assert fotos.carregar_diario() == {}
+
+
+def _rodar(pc, simpllis, diario=None, **kw):
+    return fotos.ciclo(URL, SEGREDO, _client(simpllis), fotos.carregar_diario() if diario is None else diario,
+                       transport=httpx.MockTransport(pc), download=httpx.MockTransport(pc), **kw)
+
+
+@pytest.mark.parametrize("perda", ["perdida", "perdida500"])
+def test_resposta_do_simpllis_perdida_adota_a_foto_que_entrou(perda):
+    # A foto entrou na venda, mas a resposta do Simpllis se perdeu: a ponte confere a venda e não
+    # sobe de novo. A foto que já estava lá (outra, do vendedor) não confunde.
+    pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
+    subidas: list = []
+    venda = {"30029093": [{"foto": "do-vendedor.jpg", "tamanho": len(JPEG)}]}
+    conta = _rodar(pc, _simpllis_fotos(subidas, [perda], venda=venda))
+    assert conta["enviadas"] == 1 and subidas == ["30029093"]
+    assert pc.resultados == [{"id": ID1, "resultado": "enviada", "movimento": "30029093", "foto": "f1.jpg"}]
+    assert fotos.carregar_diario() == {}
+
+
+def test_sem_resposta_nem_para_conferir_espera_sem_subir_de_novo():
+    pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
+    subidas: list = []
+    venda: dict = {}
+    # Lista antes (ok), a subida perde a resposta e a conferência também fica sem resposta.
+    simpllis = _simpllis_fotos(subidas, ["perdida"], venda=venda, lista_falha=[False, True])
+    conta = _rodar(pc, simpllis)
+    assert conta["erros"] == 1
+    assert "confiro no Simpllis antes de mandar de novo" in pc.resultados[0]["erro"]
+    assert "antes" in fotos.carregar_diario()[ID1], "fica no diário para conferir"
+    # No minuto seguinte o Preço Certo pede a mesma foto: a ponte confere, acha e não sobe de novo.
+    pc.resultados.clear()
+    conta = _rodar(pc, simpllis)
+    assert subidas == ["30029093"], "subiu uma vez só"
+    assert pc.resultados == [{"id": ID1, "resultado": "enviada", "movimento": "30029093", "foto": "f1.jpg"}]
+    assert fotos.carregar_diario() == {}
+
+
+def test_conexao_caiu_antes_do_simpllis_vai_de_novo():
+    pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
+    subidas: list = []
+    venda: dict = {}
+    simpllis = _simpllis_fotos(subidas, ["caiu"], venda=venda)
+    assert _rodar(pc, simpllis)["erros"] == 1
+    assert fotos.carregar_diario() == {}, "não entrou: nada a conferir"
+    pc.resultados.clear()
+    assert _rodar(pc, simpllis)["enviadas"] == 1
+    assert subidas == ["30029093", "30029093"] and venda["30029093"] == [{"foto": "f2.jpg", "tamanho": len(JPEG)}]
+
+
+def test_lista_das_fotos_fora_do_ar_nao_sobe_sem_conferir():
+    pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
+    subidas: list = []
+    conta = _rodar(pc, _simpllis_fotos(subidas, lista_falha=[True]))
+    assert conta["erros"] == 1 and subidas == [], "sem a lista de antes, nem sobe"
+    assert fotos.carregar_diario() == {}
+
+
+def test_duvida_antiga_ou_sem_saber_qual_vai_de_novo():
+    agora = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    antiga = {"movimento": "30029093", "antes": [], "bytes": len(JPEG), "desde": "2026-12-15T12:00:00+00:00"}
+    nova = {"movimento": "30029100", "antes": [], "bytes": len(JPEG), "desde": "2026-12-18T11:59:00+00:00"}
+    fotos.salvar_diario({ID1: antiga, ID2: nova})
+    pc = PrecoCerto({"enviar": [], "remover": []})
+    # Sem resposta da lista: a de 3 dias é esquecida; a de agora continua esperando.
+    _rodar(pc, _simpllis_fotos([], lista_falha=[True, True]), agora=agora)
+    assert fotos.carregar_diario() == {ID2: nova}
+    # Duas fotos novas do mesmo tamanho na venda: não dá para saber qual é; a ponte esquece e loga.
+    logs: list = []
+    venda = {"30029100": [{"foto": "a.jpg", "tamanho": len(JPEG)}, {"foto": "b.jpg", "tamanho": len(JPEG)}]}
+    _rodar(pc, _simpllis_fotos([], venda=venda), agora=agora, log=logs.append)
+    assert fotos.carregar_diario() == {} and pc.resultados == []
+    assert "não sei qual é esta" in logs[0]
+
+
+def test_achar_nova_pelo_nome_e_tamanho():
+    lista = [{"foto": "velha.jpg", "tamanho": 10}, {"foto": "outra.jpg", "tamanho": 99}, {"foto": "nova.jpg", "tamanho": 10}]
+    assert fotos.achar_nova(lista, ["velha.jpg"], 10) == "nova.jpg"
+    assert fotos.achar_nova(lista, ["velha.jpg", "nova.jpg"], 10) is None
+    assert fotos.achar_nova([{"foto": "sem-tamanho.jpg"}], [], 10) == "sem-tamanho.jpg"
+    with pytest.raises(fotos.Duvida):
+        fotos.achar_nova(lista, [], 10)
 
 
 def test_foto_apagada_no_meio_volta_para_ser_tirada():
@@ -174,7 +282,8 @@ def test_ciclo_da_ponte_leva_as_fotos_depois_da_leitura():
     pondo = _simpllis_fotos(subidas)
 
     def simpllis(req):
-        return pondo(req) if "Foto" in req.url.path else lendo(req)
+        return pondo(req) if req.url.path in (fotos.INSERE_PATH, fotos.REMOVE_PATH, fotos.FOTOS_PATH) \
+            else lendo(req)
 
     def preco_certo(req):
         if req.url.path.endswith("/api/assistencia/ponte"):

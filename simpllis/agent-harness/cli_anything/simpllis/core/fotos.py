@@ -12,12 +12,18 @@ Simpllis.
 
 A local journal (``ponte-fotos.json``) remembers each photo already uploaded
 until Preço Certo hears about it, so a lost answer never uploads it twice.
+Before each upload the journal also keeps the names of the photos the sale
+already had: when Simpllis gives no clear answer (timeout, a 5xx, an answer
+without the photo name), the bridge lists the sale again (``fotosMovimento``)
+and adopts the one new photo of the same size instead of uploading it again;
+until it can look, it does not upload that photo again.
 The contract is documented in Preço Certo ``docs/ASSISTENCIA.md``.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,6 +35,9 @@ from ..utils.simpllis_backend import AuthRequired, SimpllisClient, SimpllisError
 
 INSERE_PATH = "/v1/movimento/insereFotoMovimento"
 REMOVE_PATH = "/v1/movimento/removeFotoMovimento"
+FOTOS_PATH = "/v1/movimento/fotosMovimento"
+# A photo whose upload could not be checked for this long is given up (it goes again if still asked).
+DUVIDA_DIAS = 2
 # Preço Certo only keeps photos already shrunk by the phone (≤ 2.5 MB); the bucket refuses > 5 MB.
 MAX_BYTES = 5_242_880
 MAX_RESULTADOS = 50
@@ -43,19 +52,33 @@ def arquivo_diario() -> Path:
     return config.home() / "ponte-fotos.json"
 
 
-def carregar_diario() -> dict[str, dict[str, str]]:
+def _entrada_valida(v: Any) -> bool:
+    """``{movimento, foto}``: in Simpllis, Preço Certo still to hear it. ``{movimento, antes, bytes,
+    desde}``: uploaded without a clear answer, to be checked against the sale's photos."""
+    if not isinstance(v, dict) or not isinstance(v.get("movimento"), str):
+        return False
+    if isinstance(v.get("foto"), str):
+        return True
+    return (isinstance(v.get("antes"), list) and all(isinstance(n, str) for n in v["antes"])
+            and isinstance(v.get("bytes"), int) and isinstance(v.get("desde"), str))
+
+
+def carregar_diario() -> dict[str, dict[str, Any]]:
     try:
         dados = json.loads(arquivo_diario().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     if not isinstance(dados, dict):
         return {}
-    return {str(k): v for k, v in dados.items()
-            if isinstance(v, dict) and isinstance(v.get("movimento"), str) and isinstance(v.get("foto"), str)}
+    return {str(k): v for k, v in dados.items() if _entrada_valida(v)}
 
 
-def salvar_diario(diario: dict[str, dict[str, str]]) -> None:
+def salvar_diario(diario: dict[str, dict[str, Any]]) -> None:
     _locked_save_json(arquivo_diario(), diario)
+
+
+def _confirmada(d: dict[str, Any]) -> bool:
+    return isinstance(d.get("foto"), str)
 
 
 def _url_segura(url: str) -> bool:
@@ -126,6 +149,52 @@ def por_no_simpllis(client: SimpllisClient, movimento: str, nome_arquivo: str, c
     return _nome_da_foto(resposta)
 
 
+class Duvida(SimpllisError):
+    """The sale got more than one new photo that could be this one: no way to tell which."""
+
+
+def fotos_da_venda(client: SimpllisClient, movimento: str) -> list[dict[str, Any]]:
+    """The sale's photos, like the "Imagens da venda" window lists them (``foto`` name, ``tamanho``)."""
+    dados = client.request("GET", FOTOS_PATH, params={"id_movimento": movimento})
+    lista = dados.get("fotos") if isinstance(dados, dict) else None
+    if not isinstance(lista, list):
+        raise SimpllisError("o Simpllis não mostrou as fotos da venda")
+    return [f for f in lista if isinstance(f, dict) and isinstance(f.get("foto"), str) and f["foto"].strip()]
+
+
+def _tamanho(f: dict[str, Any]) -> int | None:
+    try:
+        return int(f.get("tamanho"))
+    except (TypeError, ValueError):
+        return None
+
+
+def achar_nova(lista: list[dict[str, Any]], antes: list[str], tamanho: int) -> str | None:
+    """The photo that appeared in the sale after ``antes`` with this size (Simpllis counts the file
+    size), ``None`` when none did. Raises ``Duvida`` when more than one could be it."""
+    ja = set(antes)
+    candidatas = [f["foto"].strip() for f in lista
+                  if f["foto"].strip() not in ja and _tamanho(f) in (tamanho, None)]
+    if len(candidatas) > 1:
+        raise Duvida("apareceu mais de uma foto nova na venda; não sei qual é esta")
+    return candidatas[0] if candidatas else None
+
+
+def conferir(client: SimpllisClient, d: dict[str, Any]) -> str | None:
+    """After an upload without a clear answer: the photo's name in the sale, ``None`` when it is not there."""
+    return achar_nova(fotos_da_venda(client, d["movimento"]), d["antes"], d["bytes"])
+
+
+def _vencida(d: dict[str, Any], agora: datetime) -> bool:
+    try:
+        desde = datetime.fromisoformat(d["desde"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    if desde.tzinfo is None:
+        desde = desde.replace(tzinfo=timezone.utc)
+    return agora - desde > timedelta(days=DUVIDA_DIAS)
+
+
 def tirar_do_simpllis(client: SimpllisClient, movimento: str, foto: str) -> None:
     """Remove like the page does (form ``id_movimento`` + ``foto``)."""
     client.request("POST", REMOVE_PATH, data={"id_movimento": movimento, "foto": foto})
@@ -142,9 +211,36 @@ def _erro(exc: Exception) -> str:
 
 
 # ── ciclo ───────────────────────────────────────────────────────────────
-def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, diario: dict[str, dict[str, str]], *,
+def _rever_duvidas(client: SimpllisClient, diario: dict[str, dict[str, Any]], agora: datetime,
+                   log: Callable[[str], None], salvar: Callable[[dict], None]) -> None:
+    """Photos of earlier rounds uploaded without a clear answer: look at their sale. Found, it is
+    reported as put in; not there, it goes again if Preço Certo still asks; no answer, it waits."""
+    for fid, d in list(diario.items()):
+        if _confirmada(d):
+            continue
+        try:
+            foto = conferir(client, d)
+        except AuthRequired:
+            raise
+        except Duvida as exc:
+            log(f"Foto {fid[:8]}: {exc}; ela vai de novo.")
+            foto = None
+        except (httpx.HTTPError, SimpllisError):
+            if _vencida(d, agora):
+                diario.pop(fid, None)
+                salvar(diario)
+            continue
+        if foto is None:
+            diario.pop(fid, None)
+        else:
+            diario[fid] = {"movimento": d["movimento"], "foto": foto}
+        salvar(diario)
+
+
+def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, diario: dict[str, dict[str, Any]], *,
           transport: httpx.BaseTransport | None = None, download: httpx.BaseTransport | None = None,
-          log: Callable[[str], None] = print, salvar: Callable[[dict], None] = salvar_diario) -> dict[str, int]:
+          log: Callable[[str], None] = print, salvar: Callable[[dict], None] = salvar_diario,
+          agora: datetime | None = None) -> dict[str, int]:
     """One round of photos. Returns how many were put in, refused, failed and removed.
 
     Stops at a Simpllis login (the reading cycle deals with it) after telling Preço Certo what was
@@ -154,32 +250,57 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, diario: dict[str
     conta = {"enviadas": 0, "sem_espaco": 0, "erros": 0, "removidas": 0}
     if lote is None:
         return conta
+    agora = agora or datetime.now(timezone.utc)
     resultados: list[dict[str, Any]] = []
+
+    def erro(fid: str, texto: str) -> None:
+        resultados.append({"id": fid, "resultado": "erro", "erro": texto})
+        conta["erros"] += 1
+
     try:
+        _rever_duvidas(client, diario, agora, log, salvar)
         for f in lote.get("enviar") or []:
             fid, movimento = str(f.get("id") or ""), str(f.get("movimento") or "")
             if not fid or not movimento.isdigit():
                 continue
-            if fid in diario:  # already in Simpllis: Preço Certo just did not hear it
+            # In Simpllis (Preço Certo just did not hear it), or still to be checked there.
+            if fid in diario:
                 continue
             try:
                 conteudo = baixar(str(f.get("url") or ""), download)
-                nome = f"os-{f.get('numero') or movimento}-{fid[:8]}.jpg"
+                antes = [x["foto"].strip() for x in fotos_da_venda(client, movimento)]
+            except AuthRequired:
+                raise
+            except (httpx.HTTPError, SimpllisError) as exc:
+                erro(fid, _erro(exc))
+                continue
+            # Written before the upload: whatever happens next, a second upload first looks at the sale.
+            diario[fid] = {"movimento": movimento, "antes": antes, "bytes": len(conteudo),
+                           "desde": agora.isoformat()}
+            salvar(diario)
+            nome = f"os-{f.get('numero') or movimento}-{fid[:8]}.jpg"
+            try:
                 foto = por_no_simpllis(client, movimento, nome, conteudo)
             except AuthRequired:
                 raise
             except SimpllisHTTPError as exc:
-                if sem_espaco(exc):
-                    resultados.append({"id": fid, "resultado": "sem_espaco"})
-                    conta["sem_espaco"] += 1
+                if exc.status >= 500:
+                    foto = _depois_da_duvida(client, diario, fid, exc, erro, salvar)
+                    if foto is None:
+                        continue
                 else:
-                    resultados.append({"id": fid, "resultado": "erro", "erro": _erro(exc)})
-                    conta["erros"] += 1
-                continue
+                    diario.pop(fid, None)
+                    salvar(diario)
+                    if sem_espaco(exc):
+                        resultados.append({"id": fid, "resultado": "sem_espaco"})
+                        conta["sem_espaco"] += 1
+                    else:
+                        erro(fid, _erro(exc))
+                    continue
             except (httpx.HTTPError, SimpllisError) as exc:
-                resultados.append({"id": fid, "resultado": "erro", "erro": _erro(exc)})
-                conta["erros"] += 1
-                continue
+                foto = _depois_da_duvida(client, diario, fid, exc, erro, salvar)
+                if foto is None:
+                    continue
             diario[fid] = {"movimento": movimento, "foto": foto}
             salvar(diario)
             conta["enviadas"] += 1
@@ -199,17 +320,39 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, diario: dict[str
             conta["removidas"] += 1
     except AuthRequired:
         log("O Simpllis pediu login no meio das fotos; elas seguem depois do login.")
-    # Everything in the journal goes again: repeating is harmless for Preço Certo, and a photo
-    # deleted there while it was being uploaded comes back to be removed from Simpllis.
-    reportadas = list(diario)
-    enviadas = [{"id": fid, "resultado": "enviada", "movimento": d["movimento"], "foto": d["foto"]}
-                for fid, d in diario.items()]
+    # Every photo in the journal known to be in Simpllis goes again: repeating is harmless for Preço
+    # Certo, and a photo deleted there while it was being uploaded comes back to be removed from Simpllis.
+    reportadas = [fid for fid, d in diario.items() if _confirmada(d)]
+    enviadas = [{"id": fid, "resultado": "enviada", "movimento": diario[fid]["movimento"],
+                 "foto": diario[fid]["foto"]} for fid in reportadas]
     if enviadas or resultados:
         contar(url_ponte, segredo, enviadas + resultados, transport)
         for fid in reportadas:
             diario.pop(fid, None)
         salvar(diario)
     return conta
+
+
+def _depois_da_duvida(client: SimpllisClient, diario: dict[str, dict[str, Any]], fid: str, exc: Exception,
+                      erro: Callable[[str, str], None], salvar: Callable[[dict], None]) -> str | None:
+    """The upload got no clear answer: the photo's name when the sale has it now. Otherwise ``None``
+    after counting the error: not there, the journal forgets it (it goes again); no answer, it stays
+    to be checked next round (no second upload meanwhile)."""
+    try:
+        foto = conferir(client, diario[fid])
+    except AuthRequired:
+        raise
+    except Duvida as duvida:
+        foto = None
+        exc = duvida
+    except (httpx.HTTPError, SimpllisError):
+        erro(fid, _erro(exc) + "; confiro no Simpllis antes de mandar de novo")
+        return None
+    if foto is None:
+        diario.pop(fid, None)
+        salvar(diario)
+        erro(fid, _erro(exc))
+    return foto
 
 
 def resumo(conta: dict[str, int]) -> str:

@@ -58,7 +58,11 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   venda are full) and reports back. Photos deleted in Preço Certo are removed
   with `POST /v1/movimento/removeFotoMovimento` (`id_movimento`, `foto`).
   `ponte-fotos.json` in the bridge folder remembers uploads until Preço Certo
-  hears about them, so none goes twice (`core/fotos.py`).
+  hears about them, so none goes twice (`core/fotos.py`). Before each upload it
+  also keeps the names of the photos the sale already had: when Simpllis gives
+  no clear answer (timeout, a 5xx, no photo name), the bridge lists the sale
+  again and adopts the one new photo of the same size instead of uploading it
+  again; until it can look, that photo is not uploaded again.
 - **Technician's comments** (owner's request, 17/12/2026): the bridge asks
   Preço Certo which OS have comments that changed
   (`GET /api/assistencia/ponte/comentarios`), reads the OS notes on the edit
