@@ -142,7 +142,9 @@ def _da_ponte(linha: str, conhecidos: set[str], cheias: dict[str, set[str]]
     comment's full text is known (``cheias``), the seller may have written on it. Words after the
     whole comment (typed at the end of the notes, with no Enter) are the seller's; a line changed
     some other way is all the seller's (it stays, and the comment is written again in the block).
-    A line that is the start of the comment (a save Simpllis cut short) is still the bridge's. Comment
+    A line that is the start of the comment (a save Simpllis cut short) is still the bridge's, once it
+    has the whole start ("17/12 14:32 Pedro: "): a piece of the start, or of the header, could be
+    the seller's ("17/12"), so it is left as theirs (a save cut there stops the OS). Comment
     lines the seller joined to each other or to the header (a Backspace at the start of one) are
     each still the bridge's; one joined onto a seller's line makes that line theirs.
     """
@@ -409,6 +411,11 @@ def gravar(client: SimpllisClient, movimento: str, bloco: str, conhecidos: set[s
         vendedor = normal(sem_bloco(lido, conhecidos, todas))
         if vendedor != normal(sem_bloco(novo, conhecidos, todas)):
             # Writing again would change it once more (and a later round would take it as right).
+            # A cut (of the seller's text, or inside the start of a comment line or the header,
+            # leaving a piece the bridge cannot tell from the seller's text) stops it the same way.
+            if normal(novo).startswith(normal(lido)):
+                raise TextoMudou("o Simpllis cortou as observações ao gravar; parei de gravar nesta OS",
+                                 vendedor)
             raise TextoMudou("o Simpllis mudou o texto do vendedor ao gravar; parei de gravar nesta OS",
                              vendedor)
         raise SimpllisError("o Simpllis não guardou as observações como mandei")

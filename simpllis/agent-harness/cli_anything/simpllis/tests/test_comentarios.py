@@ -182,7 +182,7 @@ def test_gravar_confere_que_o_simpllis_guardou():
     # A save that cut the text (block in the middle: the seller's line after it is lost) is an error.
     meio = BLOCO.replace("\n", "\r\n") + "\r\nretira sábado ~ às 10h"
     s = Simpllis({"1": meio}, corta="~")
-    with pytest.raises(com.TextoMudou, match="mudou o texto do vendedor"):
+    with pytest.raises(com.TextoMudou, match="cortou as observações"):
         com.gravar(_client(s), "1", "Comentários do técnico:\n17/12 14:32 Pedro: troquei a tela", K)
 
 
@@ -610,6 +610,37 @@ def test_comentario_juntado_na_linha_do_vendedor_vira_dele():
     diario: dict = {"30029093": {"numero": "29093", "bloco": BLOCO, "prefixos": sorted(K), "em": 900.0}}
     com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
     assert s.notas["30029093"] == "\r\n".join(["Pix", "", com.CABECALHO, l1, l2, "cliente aprovou" + l2])
+
+
+def test_corte_dentro_do_comeco_da_linha_para_a_os():
+    """A save Simpllis cut inside the start of the new comment line ("17/12 15:1") or inside the
+    header leaves a piece the bridge cannot tell from the seller's text ("17/12" may be theirs): it
+    is left alone, and the OS stops (``texto_mudou``) until someone fixes the notes."""
+    l1, l2 = BLOCO.split("\n")[1:]
+    velho = com.CABECALHO + "\n" + l1
+    for notas, sobra in (("pix\r\n\r\n" + velho.replace("\n", "\r\n"), "\r\n17/12 15:1"),
+                         ("pix", "\r\n\r\nComentários do t")):
+        pc = PrecoCerto({"os": [_os("29093", "30029093")]})
+        s = Simpllis({"30029093": notas})
+        limite = len(notas) + len(sobra)
+
+        def corta_no_tamanho(req, s=s, limite=limite):
+            resp = s(req)
+            if req.url.path == com.OBS_PATH:
+                s.notas["30029093"] = s.notas["30029093"][:limite]
+            return resp
+
+        diario: dict = ({"30029093": {"numero": "29093", "bloco": velho, "prefixos": sorted(com.prefixos(velho)),
+                                      "em": 900.0}} if "Pedro" in notas else {})
+        com.ciclo(URL, SEGREDO, _client(corta_no_tamanho), {}, diario, transport=httpx.MockTransport(pc),
+                  agora=lambda: 1000.0)
+        [r] = pc.resultados
+        assert r["motivo"] == "texto_mudou" and "cortou" in r["erro"], r
+        assert s.notas["30029093"] == notas + sobra
+        assert diario["30029093"]["travada"] == com.normal(com.sem_bloco(notas + sobra, K | com.prefixos(velho), BLOCO))
+        pc.resultados.clear()
+        com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 2000.0)
+        assert pc.resultados[0]["motivo"] == "texto_mudou" and len(s.gravacoes) == 1
 
 
 def test_gravacao_recusada_numa_os_do_diario_guarda_o_bloco_de_antes():

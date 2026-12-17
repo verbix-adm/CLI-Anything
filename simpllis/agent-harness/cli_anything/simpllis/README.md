@@ -116,7 +116,10 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   sent (the save did not go: the change is someone else's, and the bridge
   just writes). A failed write
   also reports which of its lines the notes had (`linhas`; a live comment's
-  line Simpllis cut short does not count, so it is sent again, while a deleted
+  line Simpllis cut short, after its start `17/12 14:32 Pedro: `, does not
+  count, so it is sent again; a cut inside that start or inside the header
+  leaves a piece the bridge cannot tell from the seller's text, so it stays
+  and the OS stops, `texto_mudou`, until someone fixes the notes; a deleted
   comment's counts as long as anything of it is there, since it still has to
   come out), but only when the
   notes were read after the save (or nothing was saved).
