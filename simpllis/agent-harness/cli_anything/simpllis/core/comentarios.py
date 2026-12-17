@@ -182,7 +182,9 @@ def _parte_da_ponte(linha: str, conhecidos: set[str], cheias: dict[str, set[str]
         return linha, None
     for f in sorted(inteiras, key=len, reverse=True):
         if u.startswith(f):
-            for k in range(len(f), len(linha) + 1):
+            # The longest raw piece: an entity Simpllis escaped also reads whole without its ``;``
+            # ("6.1&quot" is '6.1"'), and that ``;`` is the comment's, not the seller's.
+            for k in range(len(linha), len(f) - 1, -1):
                 if html.unescape(linha[:k]) == f:
                     return linha[:k], linha[k:]
     return None, linha

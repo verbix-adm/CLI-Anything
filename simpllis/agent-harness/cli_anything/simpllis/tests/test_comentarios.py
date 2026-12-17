@@ -1258,3 +1258,33 @@ def test_comentario_que_o_simpllis_escapou_nao_conta_como_la():
     # The same line read from the sales list (entities undone once) still counts as the comment.
     assert com.linhas_presentes("Pix\r\n" + bloco.replace('"', "&quot;"), com.prefixos(bloco), bloco) == [
         "17/12 14:32 Pedro: "]
+
+
+def test_palavras_do_vendedor_depois_de_linha_escapada_ficam_sem_ponto_e_virgula():
+    """A comment ending in a quote that Simpllis stored escaped ('6.1&quot;'), with the seller's
+    words typed after it (no Enter): the ``;`` is the comment's, and the seller's words stay as
+    typed, in the reading and in the write."""
+    linha = '17/12 14:32 Pedro: troquei a tela 6.1"'
+    bloco = com.CABECALHO + "\n" + linha
+    k = com.prefixos(bloco)
+    notas = "Pix\r\n\r\n" + com.CABECALHO + "\r\n" + linha.replace('"', "&quot;") + " - cliente ok"
+    assert com.sem_bloco(notas, k, bloco) == "Pix\n\n - cliente ok"
+    s = Simpllis({"1": notas})
+    com.gravar(_client(s), "1", bloco, k)
+    [(_, enviado)] = s.gravacoes
+    assert enviado.endswith(linha + "\r\n - cliente ok"), enviado
+
+
+def test_ciclo_nao_poe_ponto_e_virgula_no_texto_do_vendedor_depois_de_linha_escapada():
+    linha = '17/12 14:32 Pedro: troquei a tela 6.1"'
+    bloco = com.CABECALHO + "\n" + linha
+    pc = PrecoCerto({"os": [_os("29093", "30029093", bloco=bloco)]})
+    s = Simpllis({"30029093": "Pix"}, escapa=True)
+    diario: dict = {}
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 1000.0)
+    assert s.notas["30029093"].endswith("6.1&quot;")
+    s.notas["30029093"] += " - cliente ok"  # the seller types at the end of the notes
+    pc.resultados.clear()
+    com.ciclo(URL, SEGREDO, _client(s), {}, diario, transport=httpx.MockTransport(pc), agora=lambda: 5000.0)
+    assert "; - cliente ok" not in s.notas["30029093"], s.notas["30029093"]
+    assert " - cliente ok" in s.notas["30029093"]
