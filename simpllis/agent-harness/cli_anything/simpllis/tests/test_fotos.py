@@ -242,6 +242,24 @@ def test_sem_aparecer_por_dez_minutos_vai_de_novo():
     assert pc.resultados == [{"id": ID1, "resultado": "enviada", "movimento": "30029093", "foto": "f1.jpg"}]
 
 
+def test_dez_minutos_contam_da_subida_e_nao_do_comeco_da_volta(monkeypatch):
+    # Com o Simpllis lento, a subida desta foto começou 6 minutos depois do começo da volta: a
+    # espera conta dela, não do começo da volta.
+    agora = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    relogio = iter([1000.0, 1000.0 + 6 * 60])
+    monkeypatch.setattr(fotos.time, "monotonic", lambda: next(relogio))
+    pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
+    subidas: list = []
+    venda: dict = {}
+    _rodar(pc, _simpllis_fotos(subidas, ["lenta"], venda=venda), agora=agora)
+    assert fotos.carregar_diario()[ID1]["desde"] == (agora + timedelta(minutes=6)).isoformat()
+    monkeypatch.setattr(fotos.time, "monotonic", lambda: 0.0)
+    _rodar(pc, _simpllis_fotos(subidas, venda=venda), agora=agora + timedelta(minutes=12))
+    assert subidas == ["30029093"], "6 minutos depois da subida: ainda espera"
+    _rodar(pc, _simpllis_fotos(subidas, venda=venda), agora=agora + timedelta(minutes=17))
+    assert subidas == ["30029093", "30029093"], "11 minutos depois da subida: vai de novo"
+
+
 def test_lista_das_fotos_fora_do_ar_nao_sobe_sem_conferir():
     pc = PrecoCerto({"enviar": [_foto(ID1)], "remover": []})
     subidas: list = []

@@ -26,6 +26,7 @@ The contract is documented in Preço Certo ``docs/ASSISTENCIA.md``.
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -285,6 +286,7 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, diario: dict[str
     if lote is None:
         return conta
     agora = agora or datetime.now(timezone.utc)
+    inicio = time.monotonic()
     resultados: list[dict[str, Any]] = []
 
     def erro(fid: str, texto: str) -> None:
@@ -312,8 +314,11 @@ def ciclo(url_ponte: str, segredo: str, client: SimpllisClient, diario: dict[str
                 erro(fid, _erro(exc))
                 continue
             # Written before the upload: whatever happens next, a second upload first looks at the sale.
+            # ``desde`` is this upload's time (a slow round may have started minutes ago): the ten
+            # minutes of waiting count from it.
+            desde = agora + timedelta(seconds=max(0.0, time.monotonic() - inicio))
             diario[fid] = {"movimento": movimento, "antes": antes, "bytes": len(conteudo),
-                           "desde": agora.isoformat()}
+                           "desde": desde.isoformat()}
             salvar(diario)
             nome = f"os-{f.get('numero') or movimento}-{fid[:8]}.jpg"
             try:
