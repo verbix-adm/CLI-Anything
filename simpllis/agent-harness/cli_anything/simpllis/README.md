@@ -64,8 +64,10 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   again and adopts the one new photo of the same size instead of uploading it
   again; until it can look, that photo is not uploaded again. A slow upload can
   show up later, so a photo not found keeps being looked for over ten minutes
-  before it goes again (at once only when the upload never connected), and no
-  other photo goes to that sale meanwhile.
+  before it goes again (at once when the upload never connected, when
+  Simpllis answered without the photo name, since a saved photo would already
+  be listed, or when two new photos of that size make it impossible to tell
+  which one it is), and no other photo goes to that sale meanwhile.
 - **One bridge per computer**: `ponte rodar` holds `ponte.lock` in the bridge
   folder and writes its process (and its window's) to `ponte.pid`; a second one
   waits for the first to close (two would upload the same photo twice).
