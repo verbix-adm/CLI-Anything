@@ -450,6 +450,11 @@ class JanelaDeLogin:
         self._trava = threading.Lock()
         self._janela: threading.Thread | None = None
         self._ultimo_pedido: str | None = None
+        # Taps that came while the window was open: answered by it if its login is good.
+        self._junto: set[str] = set()
+        # Taps answered by the login of the last window (Preço Certo may still send one until it
+        # gets a reading with the new login).
+        self._atendidos: set[str] = set()
         self._pronto: dict[str, Any] | None = None
         self.acordar = threading.Event()
 
@@ -458,11 +463,20 @@ class JanelaDeLogin:
 
     def pedir(self, pedido: str) -> bool:
         with self._trava:
-            # Com um login novo esperando para ser gravado, o pedido já foi atendido (a leitura
-            # que o trouxe ainda era do login de antes).
-            if pedido == self._ultimo_pedido or self.aberta() or self._pronto is not None:
+            if pedido == self._ultimo_pedido or pedido in self._atendidos:
                 return False
+            if self._pronto is not None:
+                # A new login waits to be saved: this tap is answered (the reading that brought it
+                # still had the old login).
+                self._atendidos.add(pedido)
+                return False
+            if self.aberta():
+                self._junto.add(pedido)
+                return False
+            # Preço Certo keeps only the last tap, so the older ones never come back.
             self._ultimo_pedido = pedido
+            self._junto = set()
+            self._atendidos = set()
             self._janela = threading.Thread(target=self._em_segundo_plano, daemon=True)
             self._janela.start()
             return True
@@ -473,14 +487,23 @@ class JanelaDeLogin:
         except Exception as exc:  # noqa: BLE001 - window closed, browser missing…
             self._log(_agora().strftime("%H:%M ") + f"A janela do Simpllis fechou sem login ({exc}). "
                       "Para tentar de novo, espere um minuto e toque em Entrar no Simpllis na Bancada.")
+            self._sem_login()
             return
         if not _login_mais_novo(snap):
             self._log(_agora().strftime("%H:%M ") + "A janela do Simpllis fechou sem o login novo; "
                       "sigo com o login de antes.")
+            self._sem_login()
             return
         with self._trava:
             self._pronto = snap
+            self._atendidos |= self._junto
+            self._junto = set()
         self.acordar.set()
+
+    def _sem_login(self) -> None:
+        """The window gave no new login: a tap made while it was open opens a new one."""
+        with self._trava:
+            self._junto = set()
 
     def aplicar(self) -> bool:
         """Saves the login made in the window, if there is a new one (between rounds). A failed

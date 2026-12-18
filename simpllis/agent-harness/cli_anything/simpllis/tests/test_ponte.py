@@ -372,9 +372,10 @@ def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_volta
     assert sessao.validade(sessao.load()) == sessao.validade(novo)
     assert "renovado" in logs[-1]
     assert janela.pedir("p1") is False, "o mesmo toque não abre de novo"
+    assert janela.pedir("p2") is False, "o toque feito com a janela aberta foi atendido por ela"
     # Fechou a janela sem entrar: segue com o login de antes, e um toque novo abre de novo.
     janela._abrir = lambda **kw: (_ for _ in ()).throw(RuntimeError("Target closed"))
-    assert janela.pedir("p2") is True
+    assert janela.pedir("p4") is True
     janela._janela.join(5)
     assert janela.aplicar() is False and "fechou sem login" in logs[-1]
     # Sem login novo e válido (sem token, mais velho que o gravado, ou vencido): fica o de antes.
@@ -404,6 +405,46 @@ def test_janela_de_login_nao_abre_de_novo_com_o_login_novo_esperando(monkeypatch
     monkeypatch.setattr(sessao, "save", original)
     assert janela.aplicar() is True
     assert sessao.validade(sessao.load()) == sessao.validade(novo)
+
+
+def test_toque_durante_a_janela_conta_como_atendido_so_se_o_login_der_certo():
+    import threading
+
+    liberar = threading.Event()
+    abertas: list = []
+    resultado: dict = {"snap": _sessao_novo(atras_s=1)}
+
+    def abrir(**kw):
+        abertas.append(kw)
+        assert liberar.wait(5)
+        if resultado["snap"] is None:
+            raise RuntimeError("Target closed")
+        return resultado["snap"]
+
+    janela = ponte.JanelaDeLogin(abrir, log=lambda m: None)
+    assert janela.pedir("x") is True
+    assert janela.pedir("y") is False, "uma janela por vez"
+    liberar.set()
+    janela._janela.join(5)
+    # Login feito; outro toque chega antes de gravar (a leitura ainda era do login de antes).
+    assert janela.pedir("z") is False
+    assert janela.aplicar() is True
+    # O Preço Certo ainda manda esses toques até receber a leitura com o login novo: já atendidos.
+    assert janela.pedir("y") is False and janela.pedir("z") is False
+    assert len(abertas) == 1, "nenhuma segunda janela depois do login"
+    # A janela fechou sem login: o toque feito com ela aberta abre outra.
+    liberar.clear()
+    resultado["snap"] = None
+    assert janela.pedir("a") is True
+    assert janela.pedir("b") is False
+    liberar.set()
+    janela._janela.join(5)
+    assert janela.aplicar() is False
+    liberar.clear()
+    assert janela.pedir("b") is True
+    liberar.set()
+    janela._janela.join(5)
+    assert len(abertas) == 3
 
 
 def test_login_json_estragado_nao_impede_a_janela(monkeypatch):
