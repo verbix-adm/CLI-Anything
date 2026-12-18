@@ -422,11 +422,24 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
             context.storage_state(path=str(config.storage_state_file()))
         finally:
             context.close()
-    if digitado:
-        session_mod.salvar_login(digitado["email"], digitado["senha"])
     if salvar:
         session_mod.save(snap)
+    lembrar_login(digitado)
     return snap
+
+
+def lembrar_login(digitado: dict[str, str]) -> bool:
+    """Keeps what was typed in the window for the next one. Never spoils the login just made: a
+    login.json that can't be written (full disk, locked file) is only not remembered."""
+    from . import session as session_mod
+
+    if not (digitado.get("email") and digitado.get("senha")):
+        return False
+    try:
+        session_mod.salvar_login(digitado["email"], digitado["senha"])
+    except Exception:  # noqa: BLE001 - remembering is a convenience
+        return False
+    return True
 
 
 def _page_outline(page) -> dict[str, Any]:

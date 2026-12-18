@@ -426,7 +426,10 @@ def _login_mais_novo(snap: dict[str, Any]) -> bool:
     iat, exp = sessao.instantes(snap)
     if iat is None or exp is None or exp <= time.time():
         return False
-    atual = sessao.instantes(sessao.load())[0]
+    try:
+        atual = sessao.instantes(sessao.load())[0]
+    except Exception:  # noqa: BLE001 - a broken session.json: the new login is better
+        atual = None
     return atual is None or iat > atual
 
 

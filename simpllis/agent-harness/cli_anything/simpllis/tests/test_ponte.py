@@ -486,3 +486,15 @@ def test_janela_de_login_lembra_o_email_e_a_senha_digitados(monkeypatch):
     monkeypatch.setenv("SIMPLLIS_EMAIL", "env@x.com")
     monkeypatch.setenv("SIMPLLIS_PASSWORD", "envsenha")
     assert browser_backend.credenciais_para_preencher() == ("env@x.com", "envsenha"), "o ambiente vale antes"
+
+
+def test_lembrar_o_login_nunca_atrapalha_o_login_feito(monkeypatch):
+    from cli_anything.simpllis.utils import browser_backend, config
+    from cli_anything.simpllis.utils import session as sessao
+
+    assert browser_backend.lembrar_login({}) is False
+    monkeypatch.setattr(sessao, "salvar_login", lambda *a: (_ for _ in ()).throw(OSError("disco cheio")))
+    assert browser_backend.lembrar_login({"email": "loja@x.com", "senha": "s"}) is False
+    # session.json estragado: o login novo da janela vale.
+    config.session_file().write_bytes(b'{"cookies": "\xc3')
+    assert ponte._login_mais_novo(_sessao_novo(atras_s=1)) is True
