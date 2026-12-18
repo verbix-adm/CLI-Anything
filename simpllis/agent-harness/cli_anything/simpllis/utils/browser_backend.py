@@ -393,12 +393,17 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
         try:
             if renovar:
                 # Só os cookies do Simpllis: os do "Não sou um robô" ficam.
-                context.clear_cookies(domain=re.compile(r"(^|\.)simpllis\.app$"))
+                host = urlparse(base_url).hostname or "simpllis.app"
+                context.clear_cookies(domain=re.compile(r"(^|\.)" + re.escape(host) + "$"))
             context.on("request", anotar)
             page = context.pages[0] if context.pages else context.new_page()
             page.bring_to_front()
             page.goto(base_url + config.LOGIN_PATH, wait_until="domcontentloaded", timeout=60000)
             if config.LOGIN_PATH in page.url and email and password:
+                try:  # the login form is drawn by the page's script after it loads
+                    page.wait_for_load_state("networkidle", timeout=15000)
+                except Exception:
+                    pass
                 email_input = _first_visible(page, EMAIL_SELECTORS)
                 password_input = _first_visible(page, PASSWORD_SELECTORS)
                 if email_input is not None and password_input is not None:
@@ -419,7 +424,8 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
                 "method": "browser-manual",
                 "source": "entrar",
             }
-            context.storage_state(path=str(config.storage_state_file()))
+            if salvar:  # a login the bridge may still refuse (another company) is not kept here
+                context.storage_state(path=str(config.storage_state_file()))
         finally:
             context.close()
     if salvar:

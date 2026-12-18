@@ -359,8 +359,8 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
         batimento = _Batimento(chave, intervalo, transport)
         batimento.start()
         try:
-            entrar()
-            log(_agora().strftime("%H:%M") + " Login feito. Voltando a ler o Simpllis.")
+            if entrar() is not False:
+                log(_agora().strftime("%H:%M") + " Login feito. Voltando a ler o Simpllis.")
         except Exception as exc:  # noqa: BLE001 - window closed, browser missing…
             log(f"{hora} O login não terminou ({exc}). Tento de novo em instantes.")
         finally:
@@ -385,7 +385,7 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
     pedido = resposta.get("entrar") if isinstance(resposta, dict) else None
     if pedido and isinstance(pedido, str) and pedir_login is not None and pedir_login(pedido):
         log(f"{hora} Pediram o login do Simpllis na Bancada: entre no Simpllis na janela do navegador "
-            "que abriu (marque “Não sou um robô”, toque em Entrar e escolha a empresa 2313).")
+            f"que abriu (marque “Não sou um robô”, toque em Entrar e escolha a empresa {config.empresa()}).")
     _fotos(client, chave, log=log, transport=transport, hora=hora)
     _comentarios(client, chave, observacoes, diario, log=log, transport=transport, hora=hora)
     return "ok"
@@ -425,23 +425,25 @@ def _comentarios(client: SimpllisClient, chave: Chave, observacoes: dict[str, st
 JANELA_DO_TOQUE_S = 600.0
 
 
-def _problema_do_login(snap: dict[str, Any]) -> str | None:
-    """Why the window's login can't replace the saved one (None: it can). Only a new, valid login
-    in the same company does: made after the saved one, not run out (never a worse session over
-    one that works), and not in another company (the bridge would read another store's OS)."""
+def _problema_do_login(snap: dict[str, Any], *, estrito: bool = True) -> str | None:
+    """Why the window's login can't replace the saved one (None: it can). Never a login in another
+    company (the bridge would read another store's OS). With ``estrito`` (the saved login still
+    works), only a new, valid login: made after the saved one and not run out, never a worse
+    session over one that works; without it (the saved login is already dead), any other login."""
+    agora = sessao.empresa(snap)
+    if agora is not None and agora != config.empresa():
+        return f"O login foi feito em outra empresa ({agora}); para a ponte, escolha a empresa {config.empresa()}"
+    if not estrito:
+        return None
     iat, exp = sessao.instantes(snap)
     if iat is None or exp is None or exp <= time.time():
         return "A janela do Simpllis fechou sem o login novo"
     try:
-        salvo = sessao.load()
+        atual = sessao.instantes(sessao.load())[0]
     except Exception:  # noqa: BLE001 - a broken session.json: the new login is better
-        salvo = None
-    atual = sessao.instantes(salvo)[0]
+        atual = None
     if atual is not None and iat <= atual:
         return "A janela do Simpllis fechou sem o login novo"
-    antes, agora = sessao.empresa(salvo), sessao.empresa(snap)
-    if antes is not None and agora is not None and agora != antes:
-        return f"O login foi feito em outra empresa ({agora}); para a ponte, escolha a empresa {antes}"
     return None
 
 
@@ -495,10 +497,11 @@ class JanelaDeLogin:
 
     def _em_segundo_plano(self) -> None:
         hora = lambda: _agora().strftime("%H:%M ")  # noqa: E731
+        inicio = time.monotonic()
         try:
             snap = self._abrir(renovar=True, salvar=False, timeout_ms=int(JANELA_DO_TOQUE_S * 1000))
         except Exception as exc:  # noqa: BLE001 - window closed, timed out, browser missing…
-            if type(exc).__name__ == "TimeoutError":
+            if time.monotonic() - inicio >= JANELA_DO_TOQUE_S:
                 self._log(hora() + "A janela do Simpllis ficou 10 minutos sem login e fechou. Para tentar "
                           "de novo, toque em Entrar no Simpllis na Bancada.")
             else:
@@ -529,22 +532,23 @@ class JanelaDeLogin:
         self._log(_agora().strftime("%H:%M ") + "Login do Simpllis renovado. Voltando a ler o Simpllis.")
         return True
 
-    def esperar(self) -> None:
+    def esperar(self) -> bool:
+        """True when a new login is saved (False: the window's login was refused)."""
         janela = self._janela
         while janela is not None and janela.is_alive():
             janela.join(1.0)  # in slices: Ctrl+C on Windows can't break a wait without a timeout
         if self.aplicar():
-            return
+            return True
         # The saved login no longer works: the window logs the profile out of Simpllis too, so a
-        # dead cookie there can't pass for a login.
+        # dead cookie there can't pass for a login; any login in the store's company will do.
         snap = self._abrir(renovar=True, salvar=False)
-        problema = _problema_do_login(snap)
+        problema = _problema_do_login(snap, estrito=False)
         if problema:
             self._log(_agora().strftime("%H:%M ") + problema + ".")
-            return
+            return False
         with self._trava:
             self._pronto = snap
-        self.aplicar()
+        return self.aplicar()
 
     def dormir(self, segundos: float) -> None:
         """Waits for the next round; a login just made wakes it up sooner."""

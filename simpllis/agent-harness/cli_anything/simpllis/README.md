@@ -180,11 +180,12 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   of Simpllis first so a new 24 h login starts; it closes after 10 minutes
   without a login, and a new tap opens a new one) while it keeps reading with
   the login that still works; the new login is saved between rounds and read
-  right away, but only if it is newer than the saved one and in the same company
-  (a login in another company is refused, so the bridge never reads another
-  store's OS). When the login has already run out, the bridge opens the same
-  window by itself and keeps telling Preço Certo "login" every minute until
-  someone logs in. The e-mail and password typed in that window are kept in
+  right away, but only if it is newer than the saved one and in the store's
+  company (2313, or `SIMPLLIS_EMPRESA`; a login in another company is refused,
+  also by `ponte entrar`, so the bridge never reads another store's OS). When
+  the login has already run out, the bridge opens the same window by itself
+  (any login in the store's company will do) and keeps telling Preço Certo
+  "login" every minute until someone logs in. The e-mail and password typed in that window are kept in
   `~/.cli-anything-simpllis/login.json` and filled in the next time
   (`SIMPLLIS_EMAIL` and `SIMPLLIS_PASSWORD`, when both are set, come first), so the next
   login is: tick "Não sou um robô", Entrar, company 2313.

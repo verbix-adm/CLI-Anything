@@ -51,6 +51,16 @@ def base_url() -> str:
     return os.environ.get("SIMPLLIS_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
 
 
+def empresa() -> int:
+    """The Simpllis company the bridge reads (the store's assistência, 2313); a login in another
+    company is refused, so the bridge never reads another store's OS. ``SIMPLLIS_EMPRESA``
+    overrides it."""
+    try:
+        return int(os.environ.get("SIMPLLIS_EMPRESA", "2313"))
+    except ValueError:
+        return 2313
+
+
 def credentials() -> tuple[str | None, str | None]:
     return os.environ.get("SIMPLLIS_EMAIL"), os.environ.get("SIMPLLIS_PASSWORD")
 

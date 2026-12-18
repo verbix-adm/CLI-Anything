@@ -399,16 +399,45 @@ def test_login_vencido_da_janela_nao_vale_nem_sem_login_gravado():
     assert ponte._problema_do_login(_sessao_novo(atras_s=1)) is None
 
 
-def test_janela_do_toque_que_passa_de_10_minutos_avisa_e_libera_o_proximo_toque():
-    class TimeoutError(Exception):  # o da Playwright tem esse nome
-        pass
-
+def test_janela_do_toque_que_passa_de_10_minutos_avisa_e_libera_o_proximo_toque(monkeypatch):
     logs: list = []
-    janela = ponte.JanelaDeLogin(lambda **kw: (_ for _ in ()).throw(TimeoutError("10 min")), log=logs.append)
+    janela = ponte.JanelaDeLogin(lambda **kw: (_ for _ in ()).throw(TimeoutError("timeout")), log=logs.append)
+    monkeypatch.setattr(ponte, "JANELA_DO_TOQUE_S", 0.0)
     assert janela.pedir("t1") is True
     janela._janela.join(5)
     assert "ficou 10 minutos sem login" in logs[-1]
     assert janela.pedir("t2") is True
+    # Fechou antes do tempo (ou a página não abriu): não diz que foram 10 minutos.
+    monkeypatch.setattr(ponte, "JANELA_DO_TOQUE_S", 600.0)
+    janela._janela.join(5)
+    assert janela.pedir("t3") is True
+    janela._janela.join(5)
+    assert "fechou sem login" in logs[-1]
+
+
+def test_login_em_outra_empresa_nunca_vale_nem_sem_login_gravado(monkeypatch):
+    from cli_anything.simpllis.utils import session as sessao
+
+    assert sessao.load() is None
+    assert "escolha a empresa 2313" in ponte._problema_do_login(_sessao_novo(atras_s=1, empresa=99))
+    monkeypatch.setenv("SIMPLLIS_EMPRESA", "99")
+    assert ponte._problema_do_login(_sessao_novo(atras_s=1, empresa=99)) is None
+
+
+def test_session_json_ilegivel_vira_sem_login_e_a_janela_abre():
+    from cli_anything.simpllis.utils import config
+    from cli_anything.simpllis.utils import session as sessao
+
+    config.session_file().write_bytes(b'{"cookies": "\xc3')
+    assert sessao.load() is None
+    recebidos: list = []
+    entradas: list = []
+    # O cliente lê o session.json ilegível como "sem login" (nada sai para a internet: transporte falso).
+    sem_rede = lambda: SimpllisClient(base_url="https://simpllis.app", auto_login=False,  # noqa: E731
+                                      transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    assert ponte.ciclo(ponte.Chave(URL, SEGREDO), {}, log=lambda m: None, entrar=lambda: entradas.append(1),
+                       client_factory=sem_rede, transport=_preco_certo(recebidos)) == "login"
+    assert entradas == [1] and [c["situacao"] for _, _, c in recebidos] == ["login"]
 
 
 def test_janela_de_login_nao_abre_de_novo_com_o_login_novo_esperando(monkeypatch):
@@ -512,9 +541,15 @@ def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
     assert sessao.validade(sessao.load()) == sessao.validade(mais_novo)
     # Login em outra empresa: não grava, e a próxima volta abre outra janela.
     janela._abrir = lambda **kw: _sessao_novo(atras_s=0, empresa=99)
-    janela.esperar()
+    assert janela.esperar() is False
     assert sessao.validade(sessao.load()) == sessao.validade(mais_novo)
     assert "escolha a empresa 2313" in logs[-1]
+    # O login de antes já morreu: vale qualquer login da loja, mesmo com o relógio do computador
+    # adiantado (o token "vencido" para ele) ou sem a hora no token.
+    for qualquer in (_sessao_novo(atras_s=90000), {"cookies": [{"name": "_bsid", "value": "y"}], "headers": {}}):
+        janela._abrir = lambda qualquer=qualquer, **kw: qualquer
+        assert janela.esperar() is True
+        assert sessao.load()["cookies"] == qualquer["cookies"]
 
 
 def test_login_vencido_guarda_o_login_feito_se_gravar_falhar(monkeypatch):

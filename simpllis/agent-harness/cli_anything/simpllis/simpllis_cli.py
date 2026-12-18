@@ -331,11 +331,17 @@ def ponte_entrar() -> None:
     """Abre o Simpllis no navegador para uma pessoa entrar (o login tem "Não sou um robô")."""
     from .utils import browser_backend
 
-    click.echo("Entre no Simpllis na janela que vai abrir e escolha a empresa 2313. Ela fecha sozinha.")
+    click.echo(f"Entre no Simpllis na janela que vai abrir e escolha a empresa {config.empresa()}. "
+               "Ela fecha sozinha.")
     try:
-        browser_backend.entrar_manual()
+        # Sempre a tela de login (nunca um login que ficou no navegador), e só a empresa da loja vale.
+        snap = browser_backend.entrar_manual(renovar=True, salvar=False)
     except Exception as exc:  # noqa: BLE001 - window closed, browser missing
         _fail(f"O login não terminou ({exc}).")
+    problema = ponte._problema_do_login(snap, estrito=False)
+    if problema:
+        _fail(problema + ". Rode de novo.")
+    session_mod.save(snap)
     _out({"ok": True}, "Login guardado.")
 
 

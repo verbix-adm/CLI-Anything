@@ -182,7 +182,7 @@ def load(path: Path | None = None) -> dict[str, Any] | None:
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (FileNotFoundError, ValueError):  # ValueError: bad JSON or bytes that aren't UTF-8
         return None
     return data if isinstance(data, dict) else None
 
