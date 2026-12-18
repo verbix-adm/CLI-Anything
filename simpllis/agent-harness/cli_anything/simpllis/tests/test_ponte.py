@@ -460,6 +460,49 @@ def test_ponte_entrar_so_guarda_login_da_empresa_da_loja(monkeypatch):
     assert sessao.validade(sessao.load()) == sessao.validade(snap["valor"])
 
 
+def test_janela_que_cai_ao_fechar_guarda_o_login_ja_lido(monkeypatch):
+    from cli_anything.simpllis.utils import browser_backend
+
+    token = _sessao_novo(atras_s=1)["cookies"]
+
+    class Pagina:
+        url = "https://simpllis.app/app"
+
+        def bring_to_front(self): pass
+        def goto(self, *a, **kw): pass
+        def wait_for_url(self, *a, **kw): pass
+        def wait_for_load_state(self, *a, **kw): raise RuntimeError("Target closed")
+
+    class Contexto:
+        pages = [Pagina()]
+
+        def clear_cookies(self, **kw): pass
+        def on(self, *a): pass
+        def cookies(self): return token
+        def storage_state(self, **kw): raise RuntimeError("Target closed")
+        def close(self): raise RuntimeError("Target page, context or browser has been closed")
+
+    class Playwright:
+        chromium = type("C", (), {"launch_persistent_context": lambda self, *a, **kw: Contexto()})()
+
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr(browser_backend, "_import_playwright", lambda: Playwright)
+    monkeypatch.setattr(browser_backend, "credenciais_para_preencher", lambda: (None, None))
+    snap = browser_backend.entrar_manual(base_url="https://simpllis.app", renovar=True, salvar=True)
+    assert snap["cookies"] == token, "o navegador caiu depois do login: o login lido fica"
+
+
+def test_simpllis_pede_login_com_o_preco_certo_fora_e_a_janela_abre_mesmo_assim():
+    entradas: list = []
+    sem_sessao = lambda: SimpllisClient(base_url="https://simpllis.app", sess={}, auto_login=False,  # noqa: E731
+                                        transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    assert ponte.ciclo(ponte.Chave(URL, SEGREDO), {}, log=lambda m: None, client_factory=sem_sessao,
+                       entrar=lambda: entradas.append(1), transport=_preco_certo([], 503)) == "login"
+    assert entradas == [1]
+
+
 def test_session_json_ilegivel_vira_sem_login_e_a_janela_abre():
     from cli_anything.simpllis.utils import config
     from cli_anything.simpllis.utils import session as sessao
@@ -547,8 +590,10 @@ def test_login_json_estragado_nao_impede_a_janela(monkeypatch):
     assert browser_backend.credenciais_para_preencher() == (None, None)
 
 
-def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
+def test_login_vencido_espera_a_janela_aberta_ou_abre_uma(monkeypatch):
     import threading
+    import time as _time
+    import types
 
     from cli_anything.simpllis.utils import session as sessao
 
@@ -580,15 +625,21 @@ def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
     assert janela.esperar() is False
     assert sessao.validade(sessao.load()) == sessao.validade(mais_novo)
     assert "escolha a empresa 2313" in logs[-1]
-    # O login de antes já morreu: vale qualquer login da loja, mesmo com o relógio do computador
-    # adiantado (o token "vencido" para ele).
-    qualquer = _sessao_novo(atras_s=90000)
-    janela._abrir = lambda **kw: qualquer
-    assert janela.esperar() is True
-    assert sessao.load()["cookies"] == qualquer["cookies"]
+    # A janela voltou com o mesmo token (o navegador não saiu do login morto): não é login novo.
+    janela._abrir = lambda **kw: mais_novo
+    assert janela.esperar() is False
     # A janela saiu da tela de login sem login (sem o token): não grava.
     janela._abrir = lambda **kw: {"cookies": [{"name": "_bsid", "value": "y"}], "headers": {}}
     assert janela.esperar() is False
+    assert sessao.load()["cookies"] == mais_novo["cookies"]
+    # O login de antes já morreu: vale o login novo da loja mesmo com o relógio do computador
+    # adiantado um dia (o token parece vencido para ele).
+    qualquer = _sessao_novo(atras_s=-5)
+    adiantado = types.SimpleNamespace(time=lambda: _time.time() + 90000, monotonic=_time.monotonic,
+                                      sleep=_time.sleep)
+    monkeypatch.setattr(ponte, "time", adiantado)
+    janela._abrir = lambda **kw: qualquer
+    assert janela.esperar() is True
     assert sessao.load()["cookies"] == qualquer["cookies"]
 
 

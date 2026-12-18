@@ -356,7 +356,10 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
             raise AuthRequired("login de outra empresa")
         leitura = montar_leitura(client, cache=cache, observacoes=observacoes, diario_comentarios=diario)
     except AuthRequired:
-        enviar(chave, aviso("login"), transport=transport)
+        try:
+            enviar(chave, aviso("login"), transport=transport)
+        except (httpx.HTTPError, SimpllisError):
+            pass  # Preço Certo out for now: the login window opens all the same
         if entrar is None:
             log(f"{hora} O Simpllis pediu login. Entre no Simpllis neste computador.")
             return "login"
@@ -372,7 +375,7 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
             batimento.parar.set()
             # An old "login" still on its way must not land after the next good reading (the TV
             # would show the login as gone for up to a minute).
-            batimento.join(timeout=25.0)
+            batimento.join(timeout=65.0)
         return "login"
     except (httpx.HTTPError, SimpllisError) as exc:
         log(f"{hora} Não consegui ler o Simpllis ({exc}).")
@@ -443,16 +446,15 @@ def _problema_do_login(snap: dict[str, Any], *, estrito: bool = True) -> str | N
     agora = sessao.empresa(snap)
     if agora is not None and agora != config.empresa():
         return f"O login foi feito em outra empresa ({agora}); para a ponte, escolha a empresa {config.empresa()}"
-    if not estrito:
-        return None
     iat, exp = sessao.instantes(snap)
-    if iat is None or exp is None or exp <= time.time():
-        return "A janela do Simpllis fechou sem o login novo"
     try:
         atual = sessao.instantes(sessao.load())[0]
     except Exception:  # noqa: BLE001 - a broken session.json: the new login is better
         atual = None
-    if atual is not None and iat <= atual:
+    # The same token as the saved one (or older) is not a new login, whatever the PC clock says.
+    if atual is not None and (iat is None or iat <= atual):
+        return "A janela do Simpllis fechou sem o login novo"
+    if estrito and (iat is None or exp is None or exp <= time.time()):
         return "A janela do Simpllis fechou sem o login novo"
     return None
 

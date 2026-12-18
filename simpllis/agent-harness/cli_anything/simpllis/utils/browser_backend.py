@@ -397,8 +397,7 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
         try:
             if renovar:
                 # Só os cookies do Simpllis: os do "Não sou um robô" ficam.
-                host = urlparse(base_url).hostname or "simpllis.app"
-                context.clear_cookies(domain=re.compile(r"(^|\.)" + re.escape(host) + "$"))
+                context.clear_cookies(domain=re.compile(r"(^|\.)" + re.escape(host or "simpllis.app") + "$"))
             context.on("request", anotar)
             page = context.pages[0] if context.pages else context.new_page()
             page.bring_to_front()
@@ -414,7 +413,7 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
                     email_input.fill(email)
                     password_input.fill(password)
             # A pessoa marca "Não sou um robô", entra e escolhe a empresa; espera sair do /auth.
-            page.wait_for_url(lambda url: "/auth" not in url, timeout=timeout_ms)
+            page.wait_for_url(lambda url: "/auth" not in urlparse(url).path, timeout=timeout_ms)
             # The login is read right away: someone closing the window a second later can't lose it.
             landing, cookies = page.url, context.cookies()
             try:
@@ -437,7 +436,10 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
                 except Exception:  # noqa: BLE001 - only for the discovery tools
                     pass
         finally:
-            context.close()
+            try:
+                context.close()
+            except Exception:  # noqa: BLE001 - the window already gone (closed, crashed) keeps the login read
+                pass
     if salvar:
         session_mod.save(snap)
     lembrar_login(digitado)

@@ -299,8 +299,10 @@ def storage_state_from_session(sess: dict[str, Any]) -> dict[str, Any]:
 TOKEN_COOKIE = "auth_bearer_token"
 
 
-def _jwt(valor: str) -> dict[str, Any] | None:
-    partes = unquote(valor or "").split(".")
+def _jwt(valor: Any) -> dict[str, Any] | None:
+    if not isinstance(valor, str):
+        return None
+    partes = unquote(valor).split(".")
     if len(partes) != 3:
         return None
     try:
@@ -344,8 +346,11 @@ def empresa(sess: dict[str, Any] | None) -> int | None:
         return None
     if isinstance(valor, int):
         return valor
-    if isinstance(valor, str) and valor.strip().isdigit():
-        return int(valor)
+    if isinstance(valor, str) and valor.strip().isdecimal():
+        try:
+            return int(valor)
+        except ValueError:
+            return None
     return None
 
 
