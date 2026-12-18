@@ -6,6 +6,7 @@ Everything the harness persists lives in ``SIMPLLIS_HOME`` (default
 - ``session.json``        cookies + auth headers captured at login (replayed by httpx)
 - ``storage_state.json``  Playwright storage state (cookies + localStorage) for browser reuse
 - ``endpoints.json``      user overrides of the internal-API endpoint map
+- ``login.json``          e-mail and password typed in the bridge's login window (fills the next one)
 - ``discovery/<ts>/``     traffic captures produced by ``discover``
 """
 
@@ -34,6 +35,10 @@ def storage_state_file() -> Path:
 
 def endpoints_file() -> Path:
     return home() / "endpoints.json"
+
+
+def login_file() -> Path:
+    return home() / "login.json"
 
 
 def discovery_dir() -> Path:

@@ -20,7 +20,7 @@ import re
 import time
 from collections import Counter
 from typing import Any, Iterable
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from . import config
 
@@ -316,21 +316,67 @@ def _canal_padrao() -> str | None:
     return "msedge" if sys.platform.startswith("win") else None
 
 
-def entrar_manual(base_url: str | None = None, timeout_ms: int = 0) -> dict[str, Any]:
+LOGAR_PATH = "/login/logar"
+
+
+def credenciais_do_login(post_data: str | None) -> tuple[str | None, str | None]:
+    """E-mail and password from the body the Simpllis login page sends (JSON or a form)."""
+    if not post_data:
+        return None, None
+    try:
+        corpo = json.loads(post_data)
+    except ValueError:
+        corpo = {k: v[0] for k, v in parse_qs(post_data).items() if v}
+    if not isinstance(corpo, dict):
+        return None, None
+    email = corpo.get("email") or corpo.get("login")
+    senha = corpo.get("password") or corpo.get("senha")
+    if isinstance(email, str) and isinstance(senha, str) and email.strip() and senha:
+        return email.strip(), senha
+    return None, None
+
+
+def credenciais_para_preencher() -> tuple[str | None, str | None]:
+    """SIMPLLIS_EMAIL / SIMPLLIS_PASSWORD when set; otherwise the last ones typed in the window."""
+    from . import session as session_mod
+
+    email, password = config.credentials()
+    if email and password:
+        return email, password
+    return session_mod.carregar_login()
+
+
+def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: bool = False,
+                  salvar: bool = True) -> dict[str, Any]:
     """Open Simpllis in a visible browser and wait for a person to log in.
 
     The Simpllis login has reCAPTCHA ("Não sou um robô"), so a person does it;
-    this never tries to get around it. E-mail and password are filled in when
-    SIMPLLIS_EMAIL / SIMPLLIS_PASSWORD are set. The browser profile is kept in
-    ``SIMPLLIS_HOME/navegador`` so the next login is quicker. Returns the
-    session snapshot (also saved to ``session.json``). ``timeout_ms=0`` waits
-    as long as it takes; closing the window raises.
+    this never tries to get around it. E-mail and password are filled in
+    (SIMPLLIS_EMAIL / SIMPLLIS_PASSWORD, or the ones typed the last time in this
+    window, kept in ``login.json``). The browser profile is kept in
+    ``SIMPLLIS_HOME/navegador`` so the next login is quicker. ``renovar`` logs
+    the window out of Simpllis first, for a new login while the old one is still
+    valid (asked from the Bancada). Returns the session snapshot, also saved to
+    ``session.json`` unless ``salvar`` is False. ``timeout_ms=0`` waits as long
+    as it takes; closing the window raises.
     """
     from . import session as session_mod
 
     base_url = (base_url or config.base_url()).rstrip("/")
     sync_playwright = _import_playwright()
-    email, password = config.credentials()
+    email, password = credenciais_para_preencher()
+    digitado: dict[str, str] = {}
+
+    def anotar(request) -> None:
+        if request.method != "POST" or LOGAR_PATH not in urlparse(request.url).path:
+            return
+        try:
+            novo_email, nova_senha = credenciais_do_login(request.post_data)
+        except Exception:  # noqa: BLE001 - an odd body just isn't remembered
+            return
+        if novo_email and nova_senha:
+            digitado.update(email=novo_email, senha=nova_senha)
+
     with sync_playwright() as p:
         kwargs: dict[str, Any] = {"headless": False, "locale": "pt-BR", "no_viewport": True}
         if config.chromium_path():
@@ -342,7 +388,12 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0) -> dict[str,
         except Exception as exc:  # pragma: no cover - depends on install
             raise BrowserUnavailable(f"Não consegui abrir o navegador ({exc}).") from exc
         try:
+            if renovar:
+                # Só os cookies do Simpllis: os do "Não sou um robô" ficam.
+                context.clear_cookies(domain=re.compile(r"(^|\.)simpllis\.app$"))
+            context.on("request", anotar)
             page = context.pages[0] if context.pages else context.new_page()
+            page.bring_to_front()
             page.goto(base_url + config.LOGIN_PATH, wait_until="domcontentloaded", timeout=60000)
             if config.LOGIN_PATH in page.url and email and password:
                 email_input = _first_visible(page, EMAIL_SELECTORS)
@@ -368,7 +419,10 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0) -> dict[str,
             context.storage_state(path=str(config.storage_state_file()))
         finally:
             context.close()
-    session_mod.save(snap)
+    if digitado:
+        session_mod.salvar_login(digitado["email"], digitado["senha"])
+    if salvar:
+        session_mod.save(snap)
     return snap
 
 

@@ -277,3 +277,171 @@ def test_parar_fecha_a_ponte_que_esta_rodando(monkeypatch):
     outra.close()
     r = CliRunner().invoke(cli, ["ponte", "parar"])
     assert r.exit_code == 0 and "Nenhuma ponte rodando." in r.output
+
+
+# ── login do Simpllis: validade, pedido da Bancada e janela ──────────────
+def _jwt(iat, exp):
+    def parte(d):
+        return base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    return f"{parte({'alg': 'HS256'})}.{parte({'iat': iat, 'exp': exp, 'id_empresa': 2313})}.assinatura"
+
+
+def _sessao_com_token(iat=1797455403, exp=1797541803):
+    return {"cookies": [{"name": "auth_bearer_token", "value": _jwt(iat, exp), "domain": "simpllis.app"},
+                        {"name": "_bsid", "value": "x", "domain": "simpllis.app"}],
+            "headers": {}}
+
+
+def test_validade_do_login_vem_do_token():
+    from cli_anything.simpllis.utils import session as sessao
+
+    assert sessao.validade(_sessao_com_token()) == ("2026-12-16T21:10:03+00:00", "2026-12-17T21:10:03+00:00")
+    assert sessao.validade(None) == (None, None)
+    assert sessao.validade({"cookies": [{"name": "sid", "value": "1"}]}) == (None, None), "colou o cookie"
+    assert sessao.validade({"cookies": [{"name": "auth_bearer_token", "value": "não.é.jwt"}]}) == (None, None)
+    assert sessao.validade(_sessao_com_token(iat=10, exp=5)) == (None, None)
+    assert sessao.validade(_sessao_com_token(iat="x", exp=1797541803)) == (None, "2026-12-17T21:10:03+00:00")
+
+
+def test_leitura_diz_ate_quando_vale_o_login_e_atende_o_pedido_da_bancada():
+    pages, detalhes = _cenario()
+    recebidos: list = []
+    respostas = [{"ok": True, "os": 2}, {"ok": True, "os": 0, "entrar": "2026-12-18T12:00:00.000Z"}]
+
+    def handler(req):
+        if req.url.path.endswith("/fotos") or req.url.path.endswith("/comentarios"):
+            return httpx.Response(404, json={"error": "x"})
+        recebidos.append(json.loads(req.content))
+        return httpx.Response(200, json=respostas.pop(0))
+
+    pedidos: list = []
+    logs: list = []
+
+    def volta():
+        return ponte.ciclo(ponte.Chave(URL, SEGREDO), {}, log=logs.append,
+                           client_factory=lambda: _client(_simpllis(pages, detalhes), sess=_sessao_com_token()),
+                           pedir_login=lambda p: pedidos.append(p) or True,
+                           transport=httpx.MockTransport(handler))
+
+    assert volta() == "ok"
+    assert recebidos[0]["loginDesde"] == "2026-12-16T21:10:03+00:00"
+    assert recebidos[0]["loginVence"] == "2026-12-17T21:10:03+00:00"
+    assert pedidos == []
+    assert volta() == "ok"
+    assert pedidos == ["2026-12-18T12:00:00.000Z"]
+    assert "Pediram o login do Simpllis na Bancada" in logs[-1]
+    # Sem o token (cookie colado à mão, outro login): vai sem a validade.
+    respostas.append({"ok": True})
+    ponte.ciclo(ponte.Chave(URL, SEGREDO), {}, log=logs.append,
+                client_factory=lambda: _client(_simpllis(pages, detalhes)), transport=httpx.MockTransport(handler))
+    assert recebidos[-1]["loginDesde"] is None and recebidos[-1]["loginVence"] is None
+
+
+def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_voltas():
+    import threading
+
+    from cli_anything.simpllis.utils import session as sessao
+
+    liberar = threading.Event()
+    chamadas: list = []
+    novo = _sessao_com_token(iat=1797541900, exp=1797628300)
+
+    def abrir(**kw):
+        chamadas.append(kw)
+        if kw.get("renovar"):
+            assert liberar.wait(5)
+        return novo
+
+    logs: list = []
+    janela = ponte.JanelaDeLogin(abrir, log=logs.append)
+    assert janela.pedir("p1") is True
+    assert janela.pedir("p1") is False and janela.pedir("p2") is False, "uma janela por vez"
+    assert janela.aplicar() is False and sessao.load() is None, "não grava no meio do login"
+    liberar.set()
+    janela._janela.join(5)
+    assert chamadas == [{"renovar": True, "salvar": False}]
+    assert janela.acordar.is_set(), "o login feito acorda a ponte para ler logo"
+    assert janela.aplicar() is True
+    assert sessao.validade(sessao.load())[0] == "2026-12-17T21:11:40+00:00"
+    assert "renovado" in logs[-1]
+    assert janela.pedir("p1") is False, "o mesmo toque não abre de novo"
+    # Fechou a janela sem entrar: segue com o login de antes, e um toque novo abre de novo.
+    janela._abrir = lambda **kw: (_ for _ in ()).throw(RuntimeError("Target closed"))
+    assert janela.pedir("p2") is True
+    janela._janela.join(5)
+    assert janela.aplicar() is False and "fechou sem login" in logs[-1]
+    janela._abrir = lambda **kw: {"cookies": [], "headers": {}}
+    assert janela.pedir("p3") is True
+    janela._janela.join(5)
+    assert janela.aplicar() is False and "sigo com o login de antes" in logs[-1]
+    assert sessao.validade(sessao.load())[0] == "2026-12-17T21:11:40+00:00"
+
+
+def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
+    import threading
+
+    from cli_anything.simpllis.utils import session as sessao
+
+    liberar = threading.Event()
+    chamadas: list = []
+    novo = _sessao_com_token(iat=1797541900, exp=1797628300)
+
+    def abrir(**kw):
+        chamadas.append(kw)
+        if kw.get("renovar"):
+            assert liberar.wait(5)
+        return novo
+
+    janela = ponte.JanelaDeLogin(abrir, log=lambda m: None)
+    janela.pedir("p1")
+    threading.Timer(0.05, liberar.set).start()
+    janela.esperar()  # o login venceu com a janela do pedido aberta: espera ela, não abre outra
+    assert chamadas == [{"renovar": True, "salvar": False}]
+    assert sessao.validade(sessao.load())[0] == "2026-12-17T21:11:40+00:00"
+    janela.esperar()  # nada aberto nem pronto: abre uma (e ela mesma grava o login)
+    assert chamadas[-1] == {}
+
+
+def test_rodar_liga_a_janela_de_login(monkeypatch):
+    from cli_anything.simpllis.utils import browser_backend
+
+    monkeypatch.setattr(ponte, "carregar_chave", lambda: ponte.Chave(URL, SEGREDO))
+    vistos: list = []
+
+    def volta(_chave, _cache, **kw):
+        vistos.append(kw)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ponte, "ciclo", volta)
+    monkeypatch.setattr(browser_backend, "entrar_manual", lambda **kw: {})
+    with pytest.raises(KeyboardInterrupt):
+        ponte.rodar(log=lambda _m: None)
+    assert vistos[0]["entrar"].__name__ == "esperar" and vistos[0]["pedir_login"].__name__ == "pedir"
+    with pytest.raises(KeyboardInterrupt):
+        ponte.rodar(uma_vez=True, log=lambda _m: None)
+    assert vistos[1]["pedir_login"] is None, "rodando uma vez só, não deixa janela para trás"
+    with pytest.raises(KeyboardInterrupt):
+        ponte.rodar(abrir_navegador=False, log=lambda _m: None)
+    assert vistos[2]["entrar"] is None and vistos[2]["pedir_login"] is None
+
+
+def test_janela_de_login_lembra_o_email_e_a_senha_digitados(monkeypatch):
+    import os
+
+    from cli_anything.simpllis.utils import browser_backend, config
+    from cli_anything.simpllis.utils import session as sessao
+
+    assert browser_backend.credenciais_do_login(
+        json.dumps({"email": " loja@x.com ", "password": "s3nha", "_tk": "captcha"})) == ("loja@x.com", "s3nha")
+    assert browser_backend.credenciais_do_login("email=loja%40x.com&password=a%26b") == ("loja@x.com", "a&b")
+    assert browser_backend.credenciais_do_login(json.dumps({"email": "loja@x.com"})) == (None, None)
+    assert browser_backend.credenciais_do_login(None) == (None, None)
+    assert browser_backend.credenciais_do_login("[1, 2]") == (None, None)
+    assert browser_backend.credenciais_para_preencher() == (None, None)
+    sessao.salvar_login("loja@x.com", "s3nha")
+    assert browser_backend.credenciais_para_preencher() == ("loja@x.com", "s3nha")
+    if os.name != "nt":
+        assert os.stat(config.login_file()).st_mode & 0o077 == 0, "só o dono do computador lê"
+    monkeypatch.setenv("SIMPLLIS_EMAIL", "env@x.com")
+    monkeypatch.setenv("SIMPLLIS_PASSWORD", "envsenha")
+    assert browser_backend.credenciais_para_preencher() == ("env@x.com", "envsenha"), "o ambiente vale antes"

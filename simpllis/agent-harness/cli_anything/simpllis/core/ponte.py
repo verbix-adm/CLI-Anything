@@ -14,7 +14,13 @@ Contract (``simpllis.assistencia.v1``) is documented in Preço Certo
 
 When Simpllis asks for a login (the login page has reCAPTCHA, so a person must
 do it), the bridge tells Preço Certo (``situacao: "login"``) and, when allowed,
-opens a browser window on the store PC for someone to log in.
+opens a browser window on the store PC for someone to log in. The Simpllis login
+lasts 24 h: every reading says when it was made and when it runs out
+(``loginDesde``/``loginVence``), so the TV and the Bancada warn before it does,
+and when the technician taps "Entrar no Simpllis" on the Bancada, Preço Certo
+answers the next reading with ``entrar`` and the bridge opens the login window
+while it keeps reading with the login that still works (owner's request of
+18/12/2026: "fosse bem fácil de fazer pela tela da bancada. clicar um botão e já ir").
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ from typing import Any, Callable
 import httpx
 
 from ..utils import config
+from ..utils import session as sessao
 from ..utils.session import _locked_save_json
 from ..utils.simpllis_backend import AuthRequired, SimpllisClient, SimpllisError
 from . import comentarios, fotos
@@ -316,23 +323,28 @@ class _Batimento(threading.Thread):
 
 
 def ciclo(chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | None = None,
+          pedir_login: Callable[[str], bool] | None = None,
           log: Callable[[str], None] = print, intervalo: float = INTERVALO_S,
           client_factory: Callable[[], SimpllisClient] | None = None,
           transport: httpx.BaseTransport | None = None) -> str:
     """One round: read Simpllis and send. Returns "ok", "login" or "erro".
 
     ``entrar`` opens the browser for a person to log in (blocks until done).
+    ``pedir_login`` gets the Bancada's "Entrar no Simpllis" (``entrar`` in Preço Certo's answer)
+    and opens the login window without blocking; True when it opened one.
     Raises ``PonteErro`` when the key no longer works or the bridge is off.
     """
     client = (client_factory or (lambda: SimpllisClient(auto_login=False)))()
     try:
-        return _ciclo(client, chave, cache, entrar=entrar, log=log, intervalo=intervalo, transport=transport)
+        return _ciclo(client, chave, cache, entrar=entrar, pedir_login=pedir_login, log=log,
+                      intervalo=intervalo, transport=transport)
     finally:
         client.close()
 
 
 def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entrar: Callable[[], Any] | None,
-           log: Callable[[str], None], intervalo: float, transport: httpx.BaseTransport | None) -> str:
+           pedir_login: Callable[[str], bool] | None, log: Callable[[str], None], intervalo: float,
+           transport: httpx.BaseTransport | None) -> str:
     hora = _agora().strftime("%H:%M")
     observacoes: dict[str, str] = {}
     diario = comentarios.carregar_diario()
@@ -361,14 +373,19 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
         except (httpx.HTTPError, SimpllisError):
             pass
         return "erro"
+    leitura["loginDesde"], leitura["loginVence"] = sessao.validade(getattr(client, "session", None))
     try:
-        enviar(chave, leitura, transport=transport)
+        resposta = enviar(chave, leitura, transport=transport)
     except (httpx.HTTPError, SimpllisError) as exc:
         log(f"{hora} Li {len(leitura['os'])} OS, mas não consegui mandar ao Preço Certo ({exc}).")
         return "erro"
     os_ = [o for o in leitura["os"] if e_os(o)]
     abertas = sum(1 for o in os_ if o["status"] == "orcamento")
     log(f"{hora} {len(os_)} OS enviadas ao Preço Certo ({abertas} abertas).")
+    pedido = resposta.get("entrar") if isinstance(resposta, dict) else None
+    if pedido and isinstance(pedido, str) and pedir_login is not None and pedir_login(pedido):
+        log(f"{hora} Pediram o login do Simpllis na Bancada: entre no Simpllis na janela do navegador "
+            "que abriu (marque “Não sou um robô”, toque em Entrar e escolha a empresa 2313).")
     _fotos(client, chave, log=log, transport=transport, hora=hora)
     _comentarios(client, chave, observacoes, diario, log=log, transport=transport, hora=hora)
     return "ok"
@@ -401,6 +418,77 @@ def _comentarios(client: SimpllisClient, chave: Chave, observacoes: dict[str, st
     texto = comentarios.resumo(conta)
     if texto:
         log(f"{hora} Comentários: {texto}.")
+
+
+class JanelaDeLogin:
+    """The Simpllis login window on the store PC, one at a time.
+
+    ``pedir`` opens it in the background when someone taps "Entrar no Simpllis" on the Bancada
+    (once per tap; the reading goes on meanwhile with the login that still works). ``esperar`` is
+    for when the login is gone and nothing can be read until someone logs in: it waits for the
+    window already open, or opens one. The new login is saved between rounds (``aplicar``), never
+    in the middle of one, so a round still running with the old login cannot write it back over
+    the new one.
+    """
+
+    def __init__(self, abrir: Callable[..., dict[str, Any]], log: Callable[[str], None] = print):
+        self._abrir = abrir
+        self._log = log
+        self._trava = threading.Lock()
+        self._janela: threading.Thread | None = None
+        self._ultimo_pedido: str | None = None
+        self._pronto: dict[str, Any] | None = None
+        self.acordar = threading.Event()
+
+    def aberta(self) -> bool:
+        return self._janela is not None and self._janela.is_alive()
+
+    def pedir(self, pedido: str) -> bool:
+        with self._trava:
+            if pedido == self._ultimo_pedido or self.aberta():
+                return False
+            self._ultimo_pedido = pedido
+            self._janela = threading.Thread(target=self._em_segundo_plano, daemon=True)
+            self._janela.start()
+            return True
+
+    def _em_segundo_plano(self) -> None:
+        try:
+            snap = self._abrir(renovar=True, salvar=False)
+        except Exception as exc:  # noqa: BLE001 - window closed, browser missing…
+            self._log(_agora().strftime("%H:%M ") + f"A janela do Simpllis fechou sem login ({exc}). "
+                      "Para tentar de novo, toque em Entrar no Simpllis na Bancada.")
+            return
+        if sessao.validade(snap)[0] is None:
+            self._log(_agora().strftime("%H:%M ") + "A janela do Simpllis fechou sem o login novo; "
+                      "sigo com o login de antes.")
+            return
+        with self._trava:
+            self._pronto = snap
+        self.acordar.set()
+
+    def aplicar(self) -> bool:
+        """Saves the login made in the window, if there is a new one (between rounds)."""
+        with self._trava:
+            snap, self._pronto = self._pronto, None
+        if snap is None:
+            return False
+        sessao.save(snap)
+        self._log(_agora().strftime("%H:%M ") + "Login do Simpllis renovado. Voltando a ler o Simpllis.")
+        return True
+
+    def esperar(self) -> None:
+        janela = self._janela
+        if janela is not None and janela.is_alive():
+            janela.join()
+        if self.aplicar():
+            return
+        self._abrir()
+
+    def dormir(self, segundos: float) -> None:
+        """Waits for the next round; a login just made wakes it up sooner."""
+        if self.acordar.wait(segundos):
+            self.acordar.clear()
 
 
 TRAVA_ESPERA_S = 30.0
@@ -517,12 +605,11 @@ def parar(*, espera_s: float = 15.0, log: Callable[[str], None] = print) -> bool
 
 def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bool,
            log: Callable[[str], None]) -> None:
-    entrar = None
+    janela = None
     if abrir_navegador:
         from ..utils import browser_backend
 
-        def entrar() -> None:
-            browser_backend.entrar_manual()
+        janela = JanelaDeLogin(browser_backend.entrar_manual, log=log)
 
     log("Ponte do Simpllis ligada. Deixe esta janela aberta (pode minimizar).")
     while True:
@@ -533,7 +620,10 @@ def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bo
         except PonteErro:
             pass
         try:
-            ciclo(chave, cache, entrar=entrar, log=log, intervalo=intervalo)
+            if janela is not None:
+                janela.aplicar()
+            ciclo(chave, cache, entrar=janela.esperar if janela else None,
+                  pedir_login=janela.pedir if janela and not uma_vez else None, log=log, intervalo=intervalo)
         except PonteErro as exc:
             log(_agora().strftime("%H:%M ") + str(exc))
         except (httpx.HTTPError, SimpllisError) as exc:
@@ -543,4 +633,8 @@ def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bo
         salvar_cache(cache)
         if uma_vez:
             return
-        time.sleep(max(5.0, intervalo - (time.monotonic() - inicio)))
+        espera = max(5.0, intervalo - (time.monotonic() - inicio))
+        if janela is not None:
+            janela.dormir(espera)
+        else:
+            time.sleep(espera)

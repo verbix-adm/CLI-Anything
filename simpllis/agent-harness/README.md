@@ -161,6 +161,18 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   shown in Operação) and opens Simpllis in a browser window; whoever is at the
   PC logs in and picks company 2313. The browser profile lives in
   `~/.cli-anything-simpllis/navegador`.
+- **Login before it runs out** (owner's request of 18/12/2026): the Simpllis
+  login lasts 24 h (the `auth_bearer_token` cookie is a JWT with `iat`/`exp`).
+  Each reading sends `loginDesde`/`loginVence`, so the TV and the Bancada warn
+  12 h before it runs out. When the technician taps **Entrar no Simpllis** on
+  the Bancada, Preço Certo answers the next reading with `entrar`, and the
+  bridge opens the login window (once per tap, one window at a time, logged out
+  of Simpllis first so a new 24 h login starts) while it keeps reading with the
+  login that still works; the new login is saved between rounds and read right
+  away. The e-mail and password typed in that window are kept in
+  `~/.cli-anything-simpllis/login.json` and filled in the next time
+  (`SIMPLLIS_EMAIL`/`SIMPLLIS_PASSWORD`, when set, come first), so the next
+  login is: tick "Não sou um robô", Entrar, company 2313.
 - Each round lists the last 30 days (`tipo` tudo) plus today's sales, opens the
   detail of each movimento once (cache in `ponte-cache.json`, reopened only
   when Simpllis reports a change), keeps the ones with a service item and

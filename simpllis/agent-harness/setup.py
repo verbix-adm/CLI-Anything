@@ -24,7 +24,7 @@ setup(
         "tzdata>=2023.3",
     ],
     extras_require={
-        "browser": ["playwright>=1.40"],
+        "browser": ["playwright>=1.43"],
         "dev": ["pytest>=7.0"],
     },
     python_requires=">=3.10",

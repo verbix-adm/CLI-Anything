@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -156,3 +158,60 @@ def storage_state_from_session(sess: dict[str, Any]) -> dict[str, Any]:
         ],
         "origins": [],
     }
+
+
+TOKEN_COOKIE = "auth_bearer_token"
+
+
+def _jwt(valor: str) -> dict[str, Any] | None:
+    partes = unquote(valor or "").split(".")
+    if len(partes) != 3:
+        return None
+    try:
+        corpo = json.loads(base64.urlsafe_b64decode(partes[1] + "=" * (-len(partes[1]) % 4)))
+    except (ValueError, TypeError):
+        return None
+    return corpo if isinstance(corpo, dict) else None
+
+
+def _instante(valor: Any) -> str | None:
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(valor, timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def validade(sess: dict[str, Any] | None) -> tuple[str | None, str | None]:
+    """When the Simpllis login was made and when it runs out (ISO, UTC), from the token the login
+    left in the ``auth_bearer_token`` cookie (a JWT: ``iat``/``exp``, 24 h apart). ``(None, None)``
+    when the session has no such token (an old cookie paste, another login method)."""
+    jwt = _jwt(cookie_header_values(sess or {}).get(TOKEN_COOKIE, ""))
+    if jwt is None:
+        return None, None
+    iat, exp = jwt.get("iat"), jwt.get("exp")
+    desde, vence = _instante(iat), _instante(exp)
+    if desde and vence and exp <= iat:
+        return None, None
+    return desde, vence
+
+
+# ── login lembrado ───────────────────────────────────────────────────────
+def carregar_login() -> tuple[str | None, str | None]:
+    """The e-mail and password typed in the bridge's login window (to fill in the next one)."""
+    dados = load(config.login_file()) or {}
+    email, senha = dados.get("email"), dados.get("senha")
+    if isinstance(email, str) and isinstance(senha, str) and email and senha:
+        return email, senha
+    return None, None
+
+
+def salvar_login(email: str, senha: str) -> None:
+    caminho = config.login_file()
+    _locked_save_json(caminho, {"email": email, "senha": senha, "salvo_em": time.time()},
+                      ensure_ascii=False)
+    try:
+        os.chmod(caminho, 0o600)
+    except OSError:
+        pass
