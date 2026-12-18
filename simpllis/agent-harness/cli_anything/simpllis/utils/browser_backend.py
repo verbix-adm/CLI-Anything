@@ -418,9 +418,12 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
             landing, cookies = page.url, context.cookies()
             try:
                 page.wait_for_load_state("networkidle", timeout=20000)
+            except Exception:
+                pass  # a page that never goes quiet still had time to set its cookies
+            try:
                 landing, cookies = page.url, context.cookies()  # plus what the page set meanwhile
             except Exception:
-                pass
+                pass  # window already closed: keep what was read on leaving /auth
             snap = {
                 "base_url": base_url,
                 "landing_url": landing,
