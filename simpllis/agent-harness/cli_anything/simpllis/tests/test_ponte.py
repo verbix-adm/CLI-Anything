@@ -280,23 +280,23 @@ def test_parar_fecha_a_ponte_que_esta_rodando(monkeypatch):
 
 
 # ── login do Simpllis: validade, pedido da Bancada e janela ──────────────
-def _jwt(iat, exp):
+def _jwt(iat, exp, empresa=2313):
     def parte(d):
         return base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
-    return f"{parte({'alg': 'HS256'})}.{parte({'iat': iat, 'exp': exp, 'id_empresa': 2313})}.assinatura"
+    return f"{parte({'alg': 'HS256'})}.{parte({'iat': iat, 'exp': exp, 'id_empresa': empresa})}.assinatura"
 
 
-def _sessao_com_token(iat=1797455403, exp=1797541803):
-    return {"cookies": [{"name": "auth_bearer_token", "value": _jwt(iat, exp), "domain": "simpllis.app"},
+def _sessao_com_token(iat=1797455403, exp=1797541803, empresa=2313):
+    return {"cookies": [{"name": "auth_bearer_token", "value": _jwt(iat, exp, empresa), "domain": "simpllis.app"},
                         {"name": "_bsid", "value": "x", "domain": "simpllis.app"}],
             "headers": {}}
 
 
-def _sessao_novo(atras_s=60):
+def _sessao_novo(atras_s=60, empresa=2313):
     import time
 
     agora = int(time.time())
-    return _sessao_com_token(iat=agora - atras_s, exp=agora - atras_s + 86400)
+    return _sessao_com_token(iat=agora - atras_s, exp=agora - atras_s + 86400, empresa=empresa)
 
 
 def test_validade_do_login_vem_do_token():
@@ -366,7 +366,7 @@ def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_volta
     assert janela.aplicar() is False and sessao.load() is None, "não grava no meio do login"
     liberar.set()
     janela._janela.join(5)
-    assert chamadas == [{"renovar": True, "salvar": False}]
+    assert chamadas == [{"renovar": True, "salvar": False, "timeout_ms": 600000}], "a janela do toque vive 10 min"
     assert janela.acordar.is_set(), "o login feito acorda a ponte para ler logo"
     assert janela.aplicar() is True
     assert sessao.validade(sessao.load()) == sessao.validade(novo)
@@ -378,14 +378,37 @@ def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_volta
     assert janela.pedir("p4") is True
     janela._janela.join(5)
     assert janela.aplicar() is False and "fechou sem login" in logs[-1]
-    # Sem login novo e válido (sem token, mais velho que o gravado, ou vencido): fica o de antes.
-    for ruim in ({"cookies": [], "headers": {}}, _sessao_novo(atras_s=3600), _sessao_novo(atras_s=90000)):
+    # O mesmo toque, que o Preço Certo manda de novo depois da janela que fechou: não reabre.
+    assert janela.pedir("p4") is False
+    # Sem login novo e válido (sem token, mais velho que o gravado, ou em outra empresa): fica o de antes.
+    ruins = ({"cookies": [], "headers": {}}, _sessao_novo(atras_s=3600), _sessao_novo(atras_s=1, empresa=99))
+    for n, ruim in enumerate(ruins):
         janela._abrir = lambda ruim=ruim, **kw: ruim
-        janela._ultimo_pedido = None
-        assert janela.pedir("p3") is True
+        assert janela.pedir(f"r{n}") is True
         janela._janela.join(5)
         assert janela.aplicar() is False and "sigo com o login de antes" in logs[-1]
+    assert "escolha a empresa 2313" in logs[-1]
     assert sessao.validade(sessao.load()) == sessao.validade(novo)
+
+
+def test_login_vencido_da_janela_nao_vale_nem_sem_login_gravado():
+    from cli_anything.simpllis.utils import session as sessao
+
+    assert sessao.load() is None
+    assert ponte._problema_do_login(_sessao_novo(atras_s=90000)) is not None
+    assert ponte._problema_do_login(_sessao_novo(atras_s=1)) is None
+
+
+def test_janela_do_toque_que_passa_de_10_minutos_avisa_e_libera_o_proximo_toque():
+    class TimeoutError(Exception):  # o da Playwright tem esse nome
+        pass
+
+    logs: list = []
+    janela = ponte.JanelaDeLogin(lambda **kw: (_ for _ in ()).throw(TimeoutError("10 min")), log=logs.append)
+    assert janela.pedir("t1") is True
+    janela._janela.join(5)
+    assert "ficou 10 minutos sem login" in logs[-1]
+    assert janela.pedir("t2") is True
 
 
 def test_janela_de_login_nao_abre_de_novo_com_o_login_novo_esperando(monkeypatch):
@@ -474,14 +497,38 @@ def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
             assert liberar.wait(5)
         return novo
 
-    janela = ponte.JanelaDeLogin(abrir, log=lambda m: None)
+    logs: list = []
+    janela = ponte.JanelaDeLogin(abrir, log=logs.append)
     janela.pedir("p1")
     threading.Timer(0.05, liberar.set).start()
     janela.esperar()  # o login venceu com a janela do pedido aberta: espera ela, não abre outra
-    assert chamadas == [{"renovar": True, "salvar": False}]
+    assert len(chamadas) == 1
     assert sessao.validade(sessao.load()) == sessao.validade(novo)
-    janela.esperar()  # nada aberto nem pronto: abre uma (e ela mesma grava o login)
-    assert chamadas[-1] == {}
+    # Nada aberto nem pronto: abre uma, que tira o login morto do navegador e não grava sozinha.
+    mais_novo = _sessao_novo(atras_s=1)
+    janela._abrir = lambda **kw: chamadas.append(kw) or mais_novo
+    janela.esperar()
+    assert chamadas[-1] == {"renovar": True, "salvar": False}
+    assert sessao.validade(sessao.load()) == sessao.validade(mais_novo)
+    # Login em outra empresa: não grava, e a próxima volta abre outra janela.
+    janela._abrir = lambda **kw: _sessao_novo(atras_s=0, empresa=99)
+    janela.esperar()
+    assert sessao.validade(sessao.load()) == sessao.validade(mais_novo)
+    assert "escolha a empresa 2313" in logs[-1]
+
+
+def test_login_vencido_guarda_o_login_feito_se_gravar_falhar(monkeypatch):
+    from cli_anything.simpllis.utils import session as sessao
+
+    novo = _sessao_novo(atras_s=1)
+    janela = ponte.JanelaDeLogin(lambda **kw: novo, log=lambda m: None)
+    original = sessao.save
+    monkeypatch.setattr(sessao, "save", lambda snap: (_ for _ in ()).throw(PermissionError("preso")))
+    with pytest.raises(PermissionError):
+        janela.esperar()
+    monkeypatch.setattr(sessao, "save", original)
+    assert janela.aplicar() is True, "o login feito espera a volta seguinte, sem nova janela"
+    assert sessao.validade(sessao.load()) == sessao.validade(novo)
 
 
 def test_rodar_liga_a_janela_de_login(monkeypatch):
@@ -538,4 +585,4 @@ def test_lembrar_o_login_nunca_atrapalha_o_login_feito(monkeypatch):
     assert browser_backend.lembrar_login({"email": "loja@x.com", "senha": "s"}) is False
     # session.json estragado: o login novo da janela vale.
     config.session_file().write_bytes(b'{"cookies": "\xc3')
-    assert ponte._login_mais_novo(_sessao_novo(atras_s=1)) is True
+    assert ponte._problema_do_login(_sessao_novo(atras_s=1)) is None

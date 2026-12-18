@@ -177,9 +177,14 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   12 h before it runs out. When the technician taps **Entrar no Simpllis** on
   the Bancada, Preço Certo answers the next reading with `entrar`, and the
   bridge opens the login window (once per tap, one window at a time, logged out
-  of Simpllis first so a new 24 h login starts) while it keeps reading with the
-  login that still works; the new login is saved between rounds and read right
-  away. The e-mail and password typed in that window are kept in
+  of Simpllis first so a new 24 h login starts; it closes after 10 minutes
+  without a login, and a new tap opens a new one) while it keeps reading with
+  the login that still works; the new login is saved between rounds and read
+  right away, but only if it is newer than the saved one and in the same company
+  (a login in another company is refused, so the bridge never reads another
+  store's OS). When the login has already run out, the bridge opens the same
+  window by itself and keeps telling Preço Certo "login" every minute until
+  someone logs in. The e-mail and password typed in that window are kept in
   `~/.cli-anything-simpllis/login.json` and filled in the next time
   (`SIMPLLIS_EMAIL` and `SIMPLLIS_PASSWORD`, when both are set, come first), so the next
   login is: tick "Não sou um robô", Entrar, company 2313.

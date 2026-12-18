@@ -331,6 +331,14 @@ def instantes(sess: dict[str, Any] | None) -> tuple[float | None, float | None]:
     return iat, exp
 
 
+def empresa(sess: dict[str, Any] | None) -> int | None:
+    """The Simpllis company the login was made in (``id_empresa`` in the token; 2313 for the
+    store's assistência); ``None`` when the session has no such token."""
+    jwt = _jwt(cookie_header_values(sess or {}).get(TOKEN_COOKIE, ""))
+    valor = jwt.get("id_empresa") if jwt else None
+    return valor if isinstance(valor, int) and not isinstance(valor, bool) else None
+
+
 def validade(sess: dict[str, Any] | None) -> tuple[str | None, str | None]:
     """When the Simpllis login was made and when it runs out (ISO, UTC). ``(None, None)`` when the
     session has no such token (an old cookie paste, another login method)."""

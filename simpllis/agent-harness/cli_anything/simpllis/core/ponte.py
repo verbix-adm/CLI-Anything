@@ -420,28 +420,40 @@ def _comentarios(client: SimpllisClient, chave: Chave, observacoes: dict[str, st
         log(f"{hora} Comentários: {texto}.")
 
 
-def _login_mais_novo(snap: dict[str, Any]) -> bool:
-    """The window's login replaces the saved one only when it is a new, valid login: made after
-    the saved one and not run out (never a worse session over one that works)."""
+# A window opened by a tap lives as long as the tap on Preço Certo (10 minutes): then a new tap
+# opens a new one, in front, instead of a forgotten window (maybe behind the TV) taking every tap.
+JANELA_DO_TOQUE_S = 600.0
+
+
+def _problema_do_login(snap: dict[str, Any]) -> str | None:
+    """Why the window's login can't replace the saved one (None: it can). Only a new, valid login
+    in the same company does: made after the saved one, not run out (never a worse session over
+    one that works), and not in another company (the bridge would read another store's OS)."""
     iat, exp = sessao.instantes(snap)
     if iat is None or exp is None or exp <= time.time():
-        return False
+        return "A janela do Simpllis fechou sem o login novo"
     try:
-        atual = sessao.instantes(sessao.load())[0]
+        salvo = sessao.load()
     except Exception:  # noqa: BLE001 - a broken session.json: the new login is better
-        atual = None
-    return atual is None or iat > atual
+        salvo = None
+    atual = sessao.instantes(salvo)[0]
+    if atual is not None and iat <= atual:
+        return "A janela do Simpllis fechou sem o login novo"
+    antes, agora = sessao.empresa(salvo), sessao.empresa(snap)
+    if antes is not None and agora is not None and agora != antes:
+        return f"O login foi feito em outra empresa ({agora}); para a ponte, escolha a empresa {antes}"
+    return None
 
 
 class JanelaDeLogin:
     """The Simpllis login window on the store PC, one at a time.
 
     ``pedir`` opens it in the background when someone taps "Entrar no Simpllis" on the Bancada
-    (once per tap; the reading goes on meanwhile with the login that still works). ``esperar`` is
-    for when the login is gone and nothing can be read until someone logs in: it waits for the
-    window already open, or opens one. The new login is saved between rounds (``aplicar``), never
-    in the middle of one, so a round still running with the old login cannot write it back over
-    the new one.
+    (once per tap, for up to 10 minutes; the reading goes on meanwhile with the login that still
+    works). ``esperar`` is for when the login is gone and nothing can be read until someone logs
+    in: it waits for the window already open, or opens one. The new login is saved between rounds
+    (``aplicar``), never in the middle of one, so a round still running with the old login cannot
+    write it back over the new one.
     """
 
     def __init__(self, abrir: Callable[..., dict[str, Any]], log: Callable[[str], None] = print):
@@ -482,28 +494,26 @@ class JanelaDeLogin:
             return True
 
     def _em_segundo_plano(self) -> None:
+        hora = lambda: _agora().strftime("%H:%M ")  # noqa: E731
         try:
-            snap = self._abrir(renovar=True, salvar=False)
-        except Exception as exc:  # noqa: BLE001 - window closed, browser missing…
-            self._log(_agora().strftime("%H:%M ") + f"A janela do Simpllis fechou sem login ({exc}). "
-                      "Para tentar de novo, espere um minuto e toque em Entrar no Simpllis na Bancada.")
-            self._sem_login()
+            snap = self._abrir(renovar=True, salvar=False, timeout_ms=int(JANELA_DO_TOQUE_S * 1000))
+        except Exception as exc:  # noqa: BLE001 - window closed, timed out, browser missing…
+            if type(exc).__name__ == "TimeoutError":
+                self._log(hora() + "A janela do Simpllis ficou 10 minutos sem login e fechou. Para tentar "
+                          "de novo, toque em Entrar no Simpllis na Bancada.")
+            else:
+                self._log(hora() + f"A janela do Simpllis fechou sem login ({exc}). Para tentar de novo, "
+                          "espere um minuto e toque em Entrar no Simpllis na Bancada.")
             return
-        if not _login_mais_novo(snap):
-            self._log(_agora().strftime("%H:%M ") + "A janela do Simpllis fechou sem o login novo; "
-                      "sigo com o login de antes.")
-            self._sem_login()
+        problema = _problema_do_login(snap)
+        if problema:
+            self._log(hora() + problema + "; sigo com o login de antes.")
             return
         with self._trava:
             self._pronto = snap
             self._atendidos |= self._junto
             self._junto = set()
         self.acordar.set()
-
-    def _sem_login(self) -> None:
-        """The window gave no new login: a tap made while it was open opens a new one."""
-        with self._trava:
-            self._junto = set()
 
     def aplicar(self) -> bool:
         """Saves the login made in the window, if there is a new one (between rounds). A failed
@@ -521,16 +531,28 @@ class JanelaDeLogin:
 
     def esperar(self) -> None:
         janela = self._janela
-        if janela is not None and janela.is_alive():
-            janela.join()
+        while janela is not None and janela.is_alive():
+            janela.join(1.0)  # in slices: Ctrl+C on Windows can't break a wait without a timeout
         if self.aplicar():
             return
-        self._abrir()
+        # The saved login no longer works: the window logs the profile out of Simpllis too, so a
+        # dead cookie there can't pass for a login.
+        snap = self._abrir(renovar=True, salvar=False)
+        problema = _problema_do_login(snap)
+        if problema:
+            self._log(_agora().strftime("%H:%M ") + problema + ".")
+            return
+        with self._trava:
+            self._pronto = snap
+        self.aplicar()
 
     def dormir(self, segundos: float) -> None:
         """Waits for the next round; a login just made wakes it up sooner."""
-        if self.acordar.wait(segundos):
-            self.acordar.clear()
+        fim = time.monotonic() + segundos
+        while (falta := fim - time.monotonic()) > 0:
+            if self.acordar.wait(min(1.0, falta)):  # in slices, for Ctrl+C on Windows
+                self.acordar.clear()
+                return
 
 
 TRAVA_ESPERA_S = 30.0
@@ -664,7 +686,7 @@ def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bo
         if janela is not None:
             try:
                 janela.aplicar()
-            except OSError as exc:
+            except Exception as exc:  # noqa: BLE001 - the login waits for the next round
                 log(_agora().strftime("%H:%M ") + f"Não consegui gravar o login novo ({exc}); "
                     "tento na próxima volta.")
         try:
@@ -676,7 +698,10 @@ def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bo
             log(_agora().strftime("%H:%M ") + f"Sem conexão com o Preço Certo ({exc}).")
         except Exception as exc:  # noqa: BLE001 - the bridge never stops by itself
             log(_agora().strftime("%H:%M ") + f"Erro inesperado ({exc!r}). Tento de novo em instantes.")
-        salvar_cache(cache)
+        try:
+            salvar_cache(cache)
+        except OSError as exc:  # a locked file on Windows: the cache is only a shortcut
+            log(_agora().strftime("%H:%M ") + f"Não consegui gravar o cache da ponte ({exc}).")
         if uma_vez:
             return
         espera = max(5.0, intervalo - (time.monotonic() - inicio))
