@@ -1,12 +1,17 @@
-"""Persisted login session (cookies + auth headers) with locked JSON saves."""
+"""Persisted login session (cookies + auth headers), and the atomic, locked JSON saves that all
+the harness's state goes through."""
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
+import stat
+import tempfile
 import time
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,31 +19,162 @@ from urllib.parse import unquote
 
 from . import config
 
+# On Windows ``os.replace`` fails with PermissionError while another process has the target open
+# (the CLI next to the bridge loop, an antivirus scan). The save tries this many times, waiting
+# REPLACE_RETRY_S and then twice as long each time (0.75 s in all), before writing in place.
+REPLACE_ATTEMPTS = 5
+REPLACE_RETRY_S = 0.05
 
-def _locked_save_json(path: Path, data: Any, **dump_kwargs) -> None:
-    """Write JSON under an exclusive lock (see cli-anything guides/session-locking.md)."""
-    try:
-        f = open(path, "r+", encoding="utf-8")
-    except FileNotFoundError:
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        f = open(path, "w", encoding="utf-8")
-    with f:
-        locked = False
+
+def _backup_path(path: Path) -> Path:
+    """The previous good copy that ``_locked_save_json(..., backup=True)`` keeps."""
+    return path.with_name(path.name + ".bak")
+
+
+@contextlib.contextmanager
+def _write_lock(path: Path) -> Iterator[None]:
+    """Exclusive ``fcntl`` lock that serialises the writers of ``path`` (see cli-anything
+    guides/session-locking.md); none on Windows, or where the filesystem refuses it.
+
+    It is held on ``<name>.lock`` beside ``path``: every save puts a new file at ``path``, so a
+    lock on the file being replaced would not stop a writer that opened the new one.
+    """
+    with contextlib.ExitStack() as stack:
         try:
             import fcntl
 
+            f = stack.enter_context(open(path.with_name(path.name + ".lock"), "a"))
             fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            locked = True
         except (ImportError, OSError):
-            pass
-        try:
-            f.seek(0)
-            f.truncate()
-            json.dump(data, f, **dump_kwargs)
+            pass  # Windows / unsupported FS: proceed unlocked
+        else:
+            stack.callback(fcntl.flock, f.fileno(), fcntl.LOCK_UN)
+        yield
+
+
+def _write_temp(path: Path, text: str) -> str:
+    """Write ``text`` to a new file beside ``path`` (a unique name, so writers never collide) and
+    flush it to the disk. Returns its name; nothing is left behind if this fails."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
             f.flush()
+            os.fsync(f.fileno())
+        if os.name != "nt":  # mkstemp makes it private (0600): keep the mode the file had
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return tmp
+
+
+def _replace(tmp: str, path: Path) -> bool:
+    """``os.replace(tmp, path)``, tried again for a moment while it is refused (on Windows: the
+    file is open in another process). False when it never went; ``tmp`` is then still there."""
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            os.replace(tmp, path)
+            return True
+        except PermissionError:
+            if attempt + 1 < REPLACE_ATTEMPTS:
+                time.sleep(REPLACE_RETRY_S * 2 ** attempt)
+    return False
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Make the rename itself durable (POSIX only: Windows cannot open a directory for this)."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_in_place(path: Path, text: str) -> None:
+    """The old save, rewriting ``path`` itself. Not crash-safe: only for when it cannot be replaced."""
+    try:
+        f = open(path, "r+", encoding="utf-8")
+    except FileNotFoundError:
+        f = open(path, "w", encoding="utf-8")
+    with f:
+        f.seek(0)
+        f.truncate()
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _keep_backup(path: Path) -> None:
+    """Copy ``path`` to ``<name>.bak`` when it is whole JSON; a damaged one leaves the older copy."""
+    try:
+        old = path.read_text(encoding="utf-8")
+        json.loads(old)
+    except (OSError, ValueError):
+        return
+    bak = _backup_path(path)
+    try:
+        tmp = _write_temp(bak, old)
+    except OSError:
+        return
+    if not _replace(tmp, bak):
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
+def _locked_save_json(path: Path, data: Any, *, backup: bool = False, **dump_kwargs) -> None:
+    """Save ``data`` as JSON so that a crash or power cut leaves either the old file or the new
+    one, whole, never a cut one.
+
+    The JSON goes to a temp file in the same directory, flushed and fsynced, which then takes
+    the place of ``path`` with ``os.replace``; writers wait for each other on an ``fcntl`` lock
+    where there is one. On Windows ``os.replace`` is refused while another process has ``path``
+    open (the bridge loop and the CLI run side by side): it is tried again for a moment, then
+    ``path`` is rewritten in place as before, rather than failing the save. With ``backup``,
+    the file about to be replaced, when it is whole JSON, is kept as ``<name>.bak`` first, for
+    ``_load_json_or_backup``.
+    """
+    path = Path(path)
+    text = json.dumps(data, **dump_kwargs)  # before touching the disk: bad data leaves the file be
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _write_lock(path):
+        if backup:
+            _keep_backup(path)
+        tmp = _write_temp(path, text)
+        replaced = False
+        try:
+            replaced = _replace(tmp, path)
+            if not replaced:
+                _write_in_place(path, text)
         finally:
-            if locked:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            if not replaced:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+        if replaced:
+            _fsync_dir(path.parent)
+
+
+def _load_json_or_backup(path: Path) -> Any:
+    """The JSON in ``path``; when that is damaged (a save cut by a crash or power cut), the JSON in
+    its ``.bak`` copy. Raises as reading ``path`` does when neither can be used, and when ``path``
+    is missing (a fresh start, not a damaged file)."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        try:
+            return json.loads(_backup_path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        raise
 
 
 def load(path: Path | None = None) -> dict[str, Any] | None:

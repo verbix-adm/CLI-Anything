@@ -75,6 +75,16 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   it, and closes the old window by title, before opening the new one). The
   running bridge reads its key again every round, so `ponte ligar` with a new
   key takes effect without restarting it.
+- **Saving its files**: the key, the cache, the login and the photo and
+  comment journals are each written to a new file in the same folder, flushed
+  to the disk and only then put in place of the old one, so a crash or power
+  cut in the middle leaves the old file or the new one, never a cut one (a
+  save that died can leave a `.<name>.….tmp` file behind, safe to delete).
+  When Windows refuses that swap because another program has the file open
+  (the CLI, an antivirus), the bridge tries again for a moment and then writes
+  over the file as before. `ponte-fotos.json` and `ponte-comentarios.json`
+  also keep the previous good version as `.bak`, read when the file itself is
+  damaged, so a cut journal does not forget a locked OS or send a photo twice.
 - **Technician's comments** (owner's request, 17/12/2026): the bridge asks
   Preço Certo which OS have comments that changed
   (`GET /api/assistencia/ponte/comentarios`), reads the OS notes on the edit

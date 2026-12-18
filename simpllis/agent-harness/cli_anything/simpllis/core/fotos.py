@@ -25,7 +25,6 @@ The contract is documented in Preço Certo ``docs/ASSISTENCIA.md``.
 
 from __future__ import annotations
 
-import json
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -34,7 +33,7 @@ from typing import Any, Callable
 import httpx
 
 from ..utils import config
-from ..utils.session import _locked_save_json
+from ..utils.session import _load_json_or_backup, _locked_save_json
 from ..utils.simpllis_backend import AuthRequired, SimpllisClient, SimpllisError, SimpllisHTTPError
 
 INSERE_PATH = "/v1/movimento/insereFotoMovimento"
@@ -72,7 +71,7 @@ def _entrada_valida(v: Any) -> bool:
 
 def carregar_diario() -> dict[str, dict[str, Any]]:
     try:
-        dados = json.loads(arquivo_diario().read_text(encoding="utf-8"))
+        dados = _load_json_or_backup(arquivo_diario())
     except (OSError, ValueError):
         return {}
     if not isinstance(dados, dict):
@@ -81,7 +80,7 @@ def carregar_diario() -> dict[str, dict[str, Any]]:
 
 
 def salvar_diario(diario: dict[str, dict[str, Any]]) -> None:
-    _locked_save_json(arquivo_diario(), diario)
+    _locked_save_json(arquivo_diario(), diario, backup=True)
 
 
 def _confirmada(d: dict[str, Any]) -> bool:
