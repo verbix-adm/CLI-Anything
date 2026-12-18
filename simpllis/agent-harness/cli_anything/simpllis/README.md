@@ -182,7 +182,8 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   the login that still works; the new login is saved between rounds and read
   right away, but only if it is newer than the saved one and in the store's
   company (2313, or `SIMPLLIS_EMPRESA`; a login in another company is refused,
-  also by `ponte entrar`, so the bridge never reads another store's OS). When
+  also by `ponte entrar`, and a saved one counts as no login, so the bridge
+  never reads another store's OS). When
   the login has already run out, the bridge opens the same window by itself
   (any login in the store's company will do) and keeps telling Preço Certo
   "login" every minute until someone logs in. The e-mail and password typed in that window are kept in

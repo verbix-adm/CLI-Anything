@@ -349,6 +349,11 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
     observacoes: dict[str, str] = {}
     diario = comentarios.carregar_diario()
     try:
+        outra = sessao.empresa(getattr(client, "session", None))
+        if outra is not None and outra != config.empresa():
+            # Never read another store's OS: a login from elsewhere counts as no login.
+            log(f"{hora} O login guardado é de outra empresa ({outra}).")
+            raise AuthRequired("login de outra empresa")
         leitura = montar_leitura(client, cache=cache, observacoes=observacoes, diario_comentarios=diario)
     except AuthRequired:
         enviar(chave, aviso("login"), transport=transport)
@@ -365,6 +370,9 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
             log(f"{hora} O login não terminou ({exc}). Tento de novo em instantes.")
         finally:
             batimento.parar.set()
+            # An old "login" still on its way must not land after the next good reading (the TV
+            # would show the login as gone for up to a minute).
+            batimento.join(timeout=25.0)
         return "login"
     except (httpx.HTTPError, SimpllisError) as exc:
         log(f"{hora} Não consegui ler o Simpllis ({exc}).")
@@ -430,6 +438,8 @@ def _problema_do_login(snap: dict[str, Any], *, estrito: bool = True) -> str | N
     company (the bridge would read another store's OS). With ``estrito`` (the saved login still
     works), only a new, valid login: made after the saved one and not run out, never a worse
     session over one that works; without it (the saved login is already dead), any other login."""
+    if sessao.token(snap) is None:  # left the login page without logging in
+        return "A janela do Simpllis fechou sem o login novo"
     agora = sessao.empresa(snap)
     if agora is not None and agora != config.empresa():
         return f"O login foi feito em outra empresa ({agora}); para a ponte, escolha a empresa {config.empresa()}"
@@ -510,7 +520,8 @@ class JanelaDeLogin:
             return
         problema = _problema_do_login(snap)
         if problema:
-            self._log(hora() + problema + "; sigo com o login de antes.")
+            self._log(hora() + problema + "; sigo com o login de antes. Para tentar de novo, espere um "
+                      "minuto e toque em Entrar no Simpllis na Bancada.")
             return
         with self._trava:
             self._pronto = snap

@@ -370,8 +370,12 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
     email, password = credenciais_para_preencher()
     digitado: dict[str, str] = {}
 
+    host = urlparse(base_url).hostname or ""
+
     def anotar(request) -> None:
-        if request.method != "POST" or LOGAR_PATH not in urlparse(request.url).path:
+        url = urlparse(request.url)
+        do_simpllis = url.hostname == host or (url.hostname or "").endswith("." + host)
+        if request.method != "POST" or LOGAR_PATH not in url.path or not do_simpllis:
             return
         try:
             novo_email, nova_senha = credenciais_do_login(request.post_data)
@@ -411,21 +415,27 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
                     password_input.fill(password)
             # A pessoa marca "Não sou um robô", entra e escolhe a empresa; espera sair do /auth.
             page.wait_for_url(lambda url: "/auth" not in url, timeout=timeout_ms)
+            # The login is read right away: someone closing the window a second later can't lose it.
+            landing, cookies = page.url, context.cookies()
             try:
                 page.wait_for_load_state("networkidle", timeout=20000)
+                landing, cookies = page.url, context.cookies()  # plus what the page set meanwhile
             except Exception:
                 pass
             snap = {
                 "base_url": base_url,
-                "landing_url": page.url,
+                "landing_url": landing,
                 "created_at": time.time(),
-                "cookies": context.cookies(),
+                "cookies": cookies,
                 "headers": {},
                 "method": "browser-manual",
                 "source": "entrar",
             }
             if salvar:  # a login the bridge may still refuse (another company) is not kept here
-                context.storage_state(path=str(config.storage_state_file()))
+                try:
+                    context.storage_state(path=str(config.storage_state_file()))
+                except Exception:  # noqa: BLE001 - only for the discovery tools
+                    pass
         finally:
             context.close()
     if salvar:

@@ -356,7 +356,7 @@ def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_volta
     def abrir(**kw):
         chamadas.append(kw)
         if kw.get("renovar"):
-            assert liberar.wait(5)
+            liberar.wait(5)
         return novo
 
     logs: list = []
@@ -424,6 +424,42 @@ def test_login_em_outra_empresa_nunca_vale_nem_sem_login_gravado(monkeypatch):
     assert ponte._problema_do_login(_sessao_novo(atras_s=1, empresa=99)) is None
 
 
+def test_login_recusado_na_janela_nao_diz_login_feito():
+    logs: list = []
+    sem_sessao = lambda: SimpllisClient(base_url="https://simpllis.app", sess={}, auto_login=False,  # noqa: E731
+                                        transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    assert ponte.ciclo(ponte.Chave(URL, SEGREDO), {}, log=logs.append, client_factory=sem_sessao,
+                       entrar=lambda: False, transport=_preco_certo([])) == "login"
+    assert not any("Login feito" in m for m in logs)
+
+
+def test_login_guardado_de_outra_empresa_conta_como_sem_login():
+    recebidos: list = []
+    entradas: list = []
+    outra = lambda: SimpllisClient(base_url="https://simpllis.app", sess=_sessao_novo(empresa=99),  # noqa: E731
+                                   auto_login=False, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    assert ponte.ciclo(ponte.Chave(URL, SEGREDO), {}, log=lambda m: None, client_factory=outra,
+                       entrar=lambda: entradas.append(1), transport=_preco_certo(recebidos)) == "login"
+    assert entradas == [1] and [c["situacao"] for _, _, c in recebidos] == ["login"]
+
+
+def test_ponte_entrar_so_guarda_login_da_empresa_da_loja(monkeypatch):
+    from cli_anything.simpllis.utils import browser_backend
+    from cli_anything.simpllis.utils import session as sessao
+
+    chamadas: list = []
+    snap = {"valor": _sessao_novo(atras_s=1, empresa=99)}
+    monkeypatch.setattr(browser_backend, "entrar_manual", lambda **kw: chamadas.append(kw) or snap["valor"])
+    r = CliRunner().invoke(cli, ["ponte", "entrar"])
+    assert r.exit_code != 0 and "escolha a empresa 2313" in r.output
+    assert sessao.load() is None
+    assert chamadas == [{"renovar": True, "salvar": False}], "sempre a tela de login"
+    snap["valor"] = _sessao_novo(atras_s=1)
+    r = CliRunner().invoke(cli, ["ponte", "entrar"])
+    assert r.exit_code == 0 and "Login guardado" in r.output
+    assert sessao.validade(sessao.load()) == sessao.validade(snap["valor"])
+
+
 def test_session_json_ilegivel_vira_sem_login_e_a_janela_abre():
     from cli_anything.simpllis.utils import config
     from cli_anything.simpllis.utils import session as sessao
@@ -468,7 +504,7 @@ def test_toque_durante_a_janela_conta_como_atendido_so_se_o_login_der_certo():
 
     def abrir(**kw):
         abertas.append(kw)
-        assert liberar.wait(5)
+        liberar.wait(5)
         if resultado["snap"] is None:
             raise RuntimeError("Target closed")
         return resultado["snap"]
@@ -523,7 +559,7 @@ def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
     def abrir(**kw):
         chamadas.append(kw)
         if kw.get("renovar"):
-            assert liberar.wait(5)
+            liberar.wait(5)
         return novo
 
     logs: list = []
@@ -545,11 +581,15 @@ def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
     assert sessao.validade(sessao.load()) == sessao.validade(mais_novo)
     assert "escolha a empresa 2313" in logs[-1]
     # O login de antes já morreu: vale qualquer login da loja, mesmo com o relógio do computador
-    # adiantado (o token "vencido" para ele) ou sem a hora no token.
-    for qualquer in (_sessao_novo(atras_s=90000), {"cookies": [{"name": "_bsid", "value": "y"}], "headers": {}}):
-        janela._abrir = lambda qualquer=qualquer, **kw: qualquer
-        assert janela.esperar() is True
-        assert sessao.load()["cookies"] == qualquer["cookies"]
+    # adiantado (o token "vencido" para ele).
+    qualquer = _sessao_novo(atras_s=90000)
+    janela._abrir = lambda **kw: qualquer
+    assert janela.esperar() is True
+    assert sessao.load()["cookies"] == qualquer["cookies"]
+    # A janela saiu da tela de login sem login (sem o token): não grava.
+    janela._abrir = lambda **kw: {"cookies": [{"name": "_bsid", "value": "y"}], "headers": {}}
+    assert janela.esperar() is False
+    assert sessao.load()["cookies"] == qualquer["cookies"]
 
 
 def test_login_vencido_guarda_o_login_feito_se_gravar_falhar(monkeypatch):

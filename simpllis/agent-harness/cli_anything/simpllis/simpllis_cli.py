@@ -341,7 +341,10 @@ def ponte_entrar() -> None:
     problema = ponte._problema_do_login(snap, estrito=False)
     if problema:
         _fail(problema + ". Rode de novo.")
-    session_mod.save(snap)
+    try:
+        session_mod.save(snap)
+    except OSError as exc:
+        _fail(f"Não consegui guardar o login ({exc}). Rode de novo.")
     _out({"ok": True}, "Login guardado.")
 
 
