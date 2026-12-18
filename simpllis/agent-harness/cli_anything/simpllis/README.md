@@ -181,7 +181,7 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   login that still works; the new login is saved between rounds and read right
   away. The e-mail and password typed in that window are kept in
   `~/.cli-anything-simpllis/login.json` and filled in the next time
-  (`SIMPLLIS_EMAIL`/`SIMPLLIS_PASSWORD`, when set, come first), so the next
+  (`SIMPLLIS_EMAIL` and `SIMPLLIS_PASSWORD`, when both are set, come first), so the next
   login is: tick "Não sou um robô", Entrar, company 2313.
 - Each round lists the last 30 days (`tipo` tudo) plus today's sales, opens the
   detail of each movimento once (cache in `ponte-cache.json`, reopened only

@@ -319,18 +319,23 @@ def _instante(valor: Any) -> str | None:
         return None
 
 
-def validade(sess: dict[str, Any] | None) -> tuple[str | None, str | None]:
-    """When the Simpllis login was made and when it runs out (ISO, UTC), from the token the login
-    left in the ``auth_bearer_token`` cookie (a JWT: ``iat``/``exp``, 24 h apart). ``(None, None)``
-    when the session has no such token (an old cookie paste, another login method)."""
+def instantes(sess: dict[str, Any] | None) -> tuple[float | None, float | None]:
+    """``iat`` and ``exp`` (epoch seconds) of the token the Simpllis login left in the
+    ``auth_bearer_token`` cookie (a JWT, 24 h apart); ``None`` for what is missing or unreadable."""
     jwt = _jwt(cookie_header_values(sess or {}).get(TOKEN_COOKIE, ""))
     if jwt is None:
         return None, None
-    iat, exp = jwt.get("iat"), jwt.get("exp")
-    desde, vence = _instante(iat), _instante(exp)
-    if desde and vence and exp <= iat:
+    iat, exp = (v if _instante(v) else None for v in (jwt.get("iat"), jwt.get("exp")))
+    if iat is not None and exp is not None and exp <= iat:
         return None, None
-    return desde, vence
+    return iat, exp
+
+
+def validade(sess: dict[str, Any] | None) -> tuple[str | None, str | None]:
+    """When the Simpllis login was made and when it runs out (ISO, UTC). ``(None, None)`` when the
+    session has no such token (an old cookie paste, another login method)."""
+    iat, exp = instantes(sess)
+    return (_instante(iat) if iat is not None else None), (_instante(exp) if exp is not None else None)
 
 
 # ── login lembrado ───────────────────────────────────────────────────────

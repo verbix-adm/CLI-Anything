@@ -292,6 +292,13 @@ def _sessao_com_token(iat=1797455403, exp=1797541803):
             "headers": {}}
 
 
+def _sessao_novo(atras_s=60):
+    import time
+
+    agora = int(time.time())
+    return _sessao_com_token(iat=agora - atras_s, exp=agora - atras_s + 86400)
+
+
 def test_validade_do_login_vem_do_token():
     from cli_anything.simpllis.utils import session as sessao
 
@@ -344,7 +351,7 @@ def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_volta
 
     liberar = threading.Event()
     chamadas: list = []
-    novo = _sessao_com_token(iat=1797541900, exp=1797628300)
+    novo = _sessao_novo()
 
     def abrir(**kw):
         chamadas.append(kw)
@@ -362,7 +369,7 @@ def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_volta
     assert chamadas == [{"renovar": True, "salvar": False}]
     assert janela.acordar.is_set(), "o login feito acorda a ponte para ler logo"
     assert janela.aplicar() is True
-    assert sessao.validade(sessao.load())[0] == "2026-12-17T21:11:40+00:00"
+    assert sessao.validade(sessao.load()) == sessao.validade(novo)
     assert "renovado" in logs[-1]
     assert janela.pedir("p1") is False, "o mesmo toque não abre de novo"
     # Fechou a janela sem entrar: segue com o login de antes, e um toque novo abre de novo.
@@ -370,11 +377,45 @@ def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_volta
     assert janela.pedir("p2") is True
     janela._janela.join(5)
     assert janela.aplicar() is False and "fechou sem login" in logs[-1]
-    janela._abrir = lambda **kw: {"cookies": [], "headers": {}}
-    assert janela.pedir("p3") is True
+    # Sem login novo e válido (sem token, mais velho que o gravado, ou vencido): fica o de antes.
+    for ruim in ({"cookies": [], "headers": {}}, _sessao_novo(atras_s=3600), _sessao_novo(atras_s=90000)):
+        janela._abrir = lambda ruim=ruim, **kw: ruim
+        janela._ultimo_pedido = None
+        assert janela.pedir("p3") is True
+        janela._janela.join(5)
+        assert janela.aplicar() is False and "sigo com o login de antes" in logs[-1]
+    assert sessao.validade(sessao.load()) == sessao.validade(novo)
+
+
+def test_janela_de_login_nao_abre_de_novo_com_o_login_novo_esperando(monkeypatch):
+    from cli_anything.simpllis.utils import session as sessao
+
+    novo = _sessao_novo(atras_s=1)
+    janela = ponte.JanelaDeLogin(lambda **kw: novo, log=lambda m: None)
+    assert janela.pedir("p1") is True
     janela._janela.join(5)
-    assert janela.aplicar() is False and "sigo com o login de antes" in logs[-1]
-    assert sessao.validade(sessao.load())[0] == "2026-12-17T21:11:40+00:00"
+    # A leitura que saiu antes de gravar ainda é do login de antes e traz outro toque: já atendido.
+    assert janela.pedir("p2") is False
+    # Gravar falhou (arquivo preso no Windows): o login novo fica para a volta seguinte.
+    original = sessao.save
+    monkeypatch.setattr(sessao, "save", lambda snap: (_ for _ in ()).throw(PermissionError("preso")))
+    with pytest.raises(PermissionError):
+        janela.aplicar()
+    monkeypatch.setattr(sessao, "save", original)
+    assert janela.aplicar() is True
+    assert sessao.validade(sessao.load()) == sessao.validade(novo)
+
+
+def test_login_json_estragado_nao_impede_a_janela(monkeypatch):
+    from cli_anything.simpllis.utils import browser_backend, config
+
+    config.login_file().write_bytes(b'{"email": "loja@x.com", "senha": "\xc3')
+    assert browser_backend.credenciais_para_preencher() == (None, None)
+    monkeypatch.setattr(browser_backend.config, "credentials", lambda: (None, None))
+    from cli_anything.simpllis.utils import session as sessao
+
+    monkeypatch.setattr(sessao, "carregar_login", lambda: (_ for _ in ()).throw(PermissionError("x")))
+    assert browser_backend.credenciais_para_preencher() == (None, None)
 
 
 def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
@@ -384,7 +425,7 @@ def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
 
     liberar = threading.Event()
     chamadas: list = []
-    novo = _sessao_com_token(iat=1797541900, exp=1797628300)
+    novo = _sessao_novo()
 
     def abrir(**kw):
         chamadas.append(kw)
@@ -397,7 +438,7 @@ def test_login_vencido_espera_a_janela_aberta_ou_abre_uma():
     threading.Timer(0.05, liberar.set).start()
     janela.esperar()  # o login venceu com a janela do pedido aberta: espera ela, não abre outra
     assert chamadas == [{"renovar": True, "salvar": False}]
-    assert sessao.validade(sessao.load())[0] == "2026-12-17T21:11:40+00:00"
+    assert sessao.validade(sessao.load()) == sessao.validade(novo)
     janela.esperar()  # nada aberto nem pronto: abre uma (e ela mesma grava o login)
     assert chamadas[-1] == {}
 

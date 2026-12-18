@@ -343,7 +343,10 @@ def credenciais_para_preencher() -> tuple[str | None, str | None]:
     email, password = config.credentials()
     if email and password:
         return email, password
-    return session_mod.carregar_login()
+    try:
+        return session_mod.carregar_login()
+    except Exception:  # noqa: BLE001 - a bad login.json never keeps the window from opening
+        return None, None
 
 
 def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: bool = False,

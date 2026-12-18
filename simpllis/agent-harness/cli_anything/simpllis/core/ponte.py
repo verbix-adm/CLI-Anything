@@ -420,6 +420,16 @@ def _comentarios(client: SimpllisClient, chave: Chave, observacoes: dict[str, st
         log(f"{hora} Comentários: {texto}.")
 
 
+def _login_mais_novo(snap: dict[str, Any]) -> bool:
+    """The window's login replaces the saved one only when it is a new, valid login: made after
+    the saved one and not run out (never a worse session over one that works)."""
+    iat, exp = sessao.instantes(snap)
+    if iat is None or exp is None or exp <= time.time():
+        return False
+    atual = sessao.instantes(sessao.load())[0]
+    return atual is None or iat > atual
+
+
 class JanelaDeLogin:
     """The Simpllis login window on the store PC, one at a time.
 
@@ -445,7 +455,9 @@ class JanelaDeLogin:
 
     def pedir(self, pedido: str) -> bool:
         with self._trava:
-            if pedido == self._ultimo_pedido or self.aberta():
+            # Com um login novo esperando para ser gravado, o pedido já foi atendido (a leitura
+            # que o trouxe ainda era do login de antes).
+            if pedido == self._ultimo_pedido or self.aberta() or self._pronto is not None:
                 return False
             self._ultimo_pedido = pedido
             self._janela = threading.Thread(target=self._em_segundo_plano, daemon=True)
@@ -457,9 +469,9 @@ class JanelaDeLogin:
             snap = self._abrir(renovar=True, salvar=False)
         except Exception as exc:  # noqa: BLE001 - window closed, browser missing…
             self._log(_agora().strftime("%H:%M ") + f"A janela do Simpllis fechou sem login ({exc}). "
-                      "Para tentar de novo, toque em Entrar no Simpllis na Bancada.")
+                      "Para tentar de novo, espere um minuto e toque em Entrar no Simpllis na Bancada.")
             return
-        if sessao.validade(snap)[0] is None:
+        if not _login_mais_novo(snap):
             self._log(_agora().strftime("%H:%M ") + "A janela do Simpllis fechou sem o login novo; "
                       "sigo com o login de antes.")
             return
@@ -468,12 +480,16 @@ class JanelaDeLogin:
         self.acordar.set()
 
     def aplicar(self) -> bool:
-        """Saves the login made in the window, if there is a new one (between rounds)."""
+        """Saves the login made in the window, if there is a new one (between rounds). A failed
+        save keeps it for the next round."""
         with self._trava:
-            snap, self._pronto = self._pronto, None
+            snap = self._pronto
         if snap is None:
             return False
         sessao.save(snap)
+        with self._trava:
+            if self._pronto is snap:
+                self._pronto = None
         self._log(_agora().strftime("%H:%M ") + "Login do Simpllis renovado. Voltando a ler o Simpllis.")
         return True
 
@@ -619,9 +635,13 @@ def _rodar(chave, cache, *, intervalo: float, abrir_navegador: bool, uma_vez: bo
             chave = carregar_chave()
         except PonteErro:
             pass
-        try:
-            if janela is not None:
+        if janela is not None:
+            try:
                 janela.aplicar()
+            except OSError as exc:
+                log(_agora().strftime("%H:%M ") + f"Não consegui gravar o login novo ({exc}); "
+                    "tento na próxima volta.")
+        try:
             ciclo(chave, cache, entrar=janela.esperar if janela else None,
                   pedir_login=janela.pedir if janela and not uma_vez else None, log=log, intervalo=intervalo)
         except PonteErro as exc:
