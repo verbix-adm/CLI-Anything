@@ -1,0 +1,5 @@
+fastapi>=0.110
+uvicorn[standard]>=0.27
+httpx>=0.25
+tzdata>=2023.3
+pytest>=7.0

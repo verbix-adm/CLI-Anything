@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestão à Vista</title>
+  <link rel="icon" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <style>
+    .pagina { max-width: 860px; margin: 0 auto; padding: 48px 20px; }
+    h1 { margin: 0 0 4px; font-size: 2rem; }
+    .grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin-top: 28px; }
+    .grade a { display: block; padding: 22px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line);
+      color: var(--ink); text-decoration: none; }
+    .grade a:hover { border-color: var(--accent); }
+    .grade b { display: block; font-size: 1.3rem; margin-bottom: 6px; }
+    .grade span { color: var(--ink-2); line-height: 1.45; }
+    .enderecos { margin-top: 32px; color: var(--ink-2); line-height: 1.7; }
+    code { background: var(--surface-2); padding: 2px 8px; border-radius: 6px; color: var(--ink); }
+  </style>
+</head>
+<body>
+  <div class="pagina">
+    <h1 id="loja">Gestão à Vista</h1>
+    <div class="muted" id="fonte"></div>
+    <div class="grade">
+      <a href="/tv"><b>📺 Painel da TV</b><span>Abra no computador ligado à TV e deixe em tela cheia (F11).</span></a>
+      <a href="/tecnico"><b>🔧 Bancada</b><span>Técnico registra Começar / Pausar / Terminei e vê a fila.</span></a>
+      <a href="/relatorio"><b>📊 Relatório</b><span>Números por técnico, OS largadas no meio e histórico.</span></a>
+    </div>
+    <div class="enderecos" id="enderecos"></div>
+  </div>
+  <script src="/static/js/comum.js"></script>
+  <script>
+    GAV.api("/api/config").then((c) => {
+      document.getElementById("loja").textContent = c.loja;
+      document.getElementById("fonte").textContent = c.fonte === "demo"
+        ? "Modo demonstração (dados fictícios)" : "Conectado ao Simpllis";
+      if (c.enderecos.length) {
+        document.getElementById("enderecos").innerHTML = "No celular dos técnicos (mesma rede Wi-Fi), abra:<br>" +
+          c.enderecos.map((e) => `<code>${GAV.esc(e)}/tecnico</code>`).join("<br>");
+      }
+    });
+  </script>
+</body>
+</html>
