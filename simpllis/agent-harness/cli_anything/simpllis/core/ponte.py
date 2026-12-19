@@ -396,7 +396,7 @@ def _ciclo(client: SimpllisClient, chave: Chave, cache: dict[str, Any], *, entra
     pedido = resposta.get("entrar") if isinstance(resposta, dict) else None
     if pedido and isinstance(pedido, str) and pedir_login is not None and pedir_login(pedido):
         log(f"{hora} Pediram o login do Simpllis na Bancada: entre no Simpllis na janela do navegador "
-            f"que abriu (marque “Não sou um robô”, toque em Entrar e escolha a empresa {config.empresa()}).")
+            "que abriu, com o login da assistência (marque “Não sou um robô” e toque em Entrar).")
     _fotos(client, chave, log=log, transport=transport, hora=hora)
     _comentarios(client, chave, observacoes, diario, log=log, transport=transport, hora=hora)
     return "ok"

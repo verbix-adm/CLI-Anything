@@ -331,8 +331,8 @@ def ponte_entrar() -> None:
     """Abre o Simpllis no navegador para uma pessoa entrar (o login tem "Não sou um robô")."""
     from .utils import browser_backend
 
-    click.echo(f"Entre no Simpllis na janela que vai abrir e escolha a empresa {config.empresa()}. "
-               "Ela fecha sozinha.")
+    click.echo("Entre no Simpllis na janela que vai abrir, com o login da assistência (marque "
+               "“Não sou um robô” e toque em Entrar). Ela fecha sozinha.")
     try:
         # Sempre a tela de login (nunca um login que ficou no navegador), e só a empresa da loja vale.
         snap = browser_backend.entrar_manual(renovar=True, salvar=False)

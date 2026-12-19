@@ -370,7 +370,9 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
     this never tries to get around it. E-mail and password are filled in
     (SIMPLLIS_EMAIL / SIMPLLIS_PASSWORD, or the ones typed the last time in this
     window, kept in ``login.json``). The browser profile is kept in
-    ``SIMPLLIS_HOME/navegador`` so the next login is quicker. ``renovar`` logs
+    ``SIMPLLIS_HOME/navegador-chrome`` (the store's Chrome on Windows) or
+    ``SIMPLLIS_HOME/navegador`` (Edge, other systems, ``SIMPLLIS_CHROMIUM_PATH``)
+    so the next login is quicker. ``renovar`` logs
     the window out of Simpllis first, for a new login while the old one is still
     valid (asked from the Bancada). Returns the session snapshot, also saved to
     ``session.json`` unless ``salvar`` is False. ``timeout_ms=0`` waits as long

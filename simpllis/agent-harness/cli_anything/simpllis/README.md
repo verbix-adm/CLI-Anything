@@ -174,7 +174,8 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   the store's Google Chrome (the Edge that ships with Windows when Chrome is
   missing), and it already allows the location the login page asks for, for
   the Simpllis only. The browser profile lives in
-  `~/.cli-anything-simpllis/navegador-chrome` (`navegador` for Edge).
+  `~/.cli-anything-simpllis/navegador-chrome` (`navegador` for Edge, other
+  systems and `SIMPLLIS_CHROMIUM_PATH`).
 - **Login before it runs out** (owner's request of 18/12/2026): the Simpllis
   login lasts 24 h (the `auth_bearer_token` cookie is a JWT with `iat`/`exp`).
   Each reading sends `loginDesde`/`loginVence`, so the TV and the Bancada warn
