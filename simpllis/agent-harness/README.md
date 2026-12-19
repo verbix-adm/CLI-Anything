@@ -159,8 +159,8 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
 - **Install on Windows:** download this folder and double-click
   `windows/instalar-ponte.bat`. It installs Python (winget) and this package,
   asks for the key, and puts the bridge in the Windows Startup folder. On
-  Windows the login window uses the Edge that ships with Windows (no browser
-  download).
+  Windows the login window uses the store PC's Google Chrome, or the Edge that
+  ships with Windows when Chrome is not installed (no browser download).
 - **TV on the same PC:** `windows/instalar-tv.bat` asks for the TV link
   (Preço Certo, Operação → TV da assistência → Gerar link da TV) and puts a
   shortcut in the Windows Startup folder that opens it in Edge kiosk mode
