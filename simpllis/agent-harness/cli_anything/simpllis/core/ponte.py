@@ -445,7 +445,8 @@ def _problema_do_login(snap: dict[str, Any], *, estrito: bool = True) -> str | N
         return "A janela do Simpllis fechou sem o login novo"
     agora = sessao.empresa(snap)
     if agora is not None and agora != config.empresa():
-        return f"O login foi feito em outra empresa ({agora}); para a ponte, escolha a empresa {config.empresa()}"
+        return (f"O login foi feito em outra empresa ({agora}); a ponte lê a empresa {config.empresa()}: "
+                "entre com o login da assistência")
     iat, exp = sessao.instantes(snap)
     try:
         atual = sessao.instantes(sessao.load())[0]

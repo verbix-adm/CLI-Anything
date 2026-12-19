@@ -387,7 +387,7 @@ def test_janela_de_login_abre_uma_vez_por_pedido_e_guarda_o_login_entre_as_volta
         assert janela.pedir(f"r{n}") is True
         janela._janela.join(5)
         assert janela.aplicar() is False and "sigo com o login de antes" in logs[-1]
-    assert "escolha a empresa 2313" in logs[-1]
+    assert "a ponte lê a empresa 2313" in logs[-1]
     assert sessao.validade(sessao.load()) == sessao.validade(novo)
 
 
@@ -419,7 +419,7 @@ def test_login_em_outra_empresa_nunca_vale_nem_sem_login_gravado(monkeypatch):
     from cli_anything.simpllis.utils import session as sessao
 
     assert sessao.load() is None
-    assert "escolha a empresa 2313" in ponte._problema_do_login(_sessao_novo(atras_s=1, empresa=99))
+    assert "a ponte lê a empresa 2313" in ponte._problema_do_login(_sessao_novo(atras_s=1, empresa=99))
     monkeypatch.setenv("SIMPLLIS_EMPRESA", "99")
     assert ponte._problema_do_login(_sessao_novo(atras_s=1, empresa=99)) is None
 
@@ -451,7 +451,7 @@ def test_ponte_entrar_so_guarda_login_da_empresa_da_loja(monkeypatch):
     snap = {"valor": _sessao_novo(atras_s=1, empresa=99)}
     monkeypatch.setattr(browser_backend, "entrar_manual", lambda **kw: chamadas.append(kw) or snap["valor"])
     r = CliRunner().invoke(cli, ["ponte", "entrar"])
-    assert r.exit_code != 0 and "escolha a empresa 2313" in r.output
+    assert r.exit_code != 0 and "a ponte lê a empresa 2313" in r.output
     assert sessao.load() is None
     assert chamadas == [{"renovar": True, "salvar": False}], "sempre a tela de login"
     snap["valor"] = _sessao_novo(atras_s=1)
@@ -624,7 +624,7 @@ def test_login_vencido_espera_a_janela_aberta_ou_abre_uma(monkeypatch):
     janela._abrir = lambda **kw: _sessao_novo(atras_s=0, empresa=99)
     assert janela.esperar() is False
     assert sessao.validade(sessao.load()) == sessao.validade(mais_novo)
-    assert "escolha a empresa 2313" in logs[-1]
+    assert "a ponte lê a empresa 2313" in logs[-1]
     # A janela voltou com o mesmo token (o navegador não saiu do login morto): não é login novo.
     janela._abrir = lambda **kw: mais_novo
     assert janela.esperar() is False
@@ -712,3 +712,54 @@ def test_lembrar_o_login_nunca_atrapalha_o_login_feito(monkeypatch):
     # session.json estragado: o login novo da janela vale.
     config.session_file().write_bytes(b'{"cookies": "\xc3')
     assert ponte._problema_do_login(_sessao_novo(atras_s=1)) is None
+
+
+def test_no_windows_a_janela_usa_o_chrome_da_loja_e_ja_deixa_a_localizacao(monkeypatch, tmp_path):
+    import sys
+
+    from cli_anything.simpllis.utils import browser_backend
+
+    monkeypatch.delenv("SIMPLLIS_CHROMIUM_PATH", raising=False)
+    monkeypatch.delenv("SIMPLLIS_BROWSER_CHANNEL", raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    for var in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        monkeypatch.setenv(var, str(tmp_path / var))
+    assert browser_backend._canal_padrao() == "msedge", "sem o Chrome, o Edge do Windows"
+    chrome = tmp_path / "PROGRAMFILES" / "Google" / "Chrome" / "Application" / "chrome.exe"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_bytes(b"")
+    assert browser_backend._canal_padrao() == "chrome", "com o Chrome instalado, ele"
+
+    abertos: list = []
+    permitido: list = []
+
+    class Pagina:
+        url = "https://simpllis.app/app/vendas/nova-venda"
+
+        def bring_to_front(self): pass
+        def goto(self, *a, **kw): pass
+        def wait_for_url(self, *a, **kw): pass
+        def wait_for_load_state(self, *a, **kw): pass
+
+    class Contexto:
+        pages = [Pagina()]
+
+        def grant_permissions(self, permissoes, origin=None): permitido.append((permissoes, origin))
+        def clear_cookies(self, **kw): pass
+        def on(self, *a): pass
+        def cookies(self): return _sessao_novo(atras_s=1)["cookies"]
+        def close(self): pass
+
+    class Playwright:
+        chromium = type("C", (), {
+            "launch_persistent_context": lambda self, perfil, **kw: abertos.append((perfil, kw)) or Contexto()})()
+
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr(browser_backend, "_import_playwright", lambda: Playwright)
+    monkeypatch.setattr(browser_backend, "credenciais_para_preencher", lambda: (None, None))
+    browser_backend.entrar_manual(base_url="https://simpllis.app", renovar=True, salvar=False)
+    perfil, kw = abertos[0]
+    assert kw["channel"] == "chrome" and perfil.endswith("navegador-chrome")
+    assert permitido == [(["geolocation"], "https://simpllis.app")], "só o Simpllis"

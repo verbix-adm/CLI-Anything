@@ -16,6 +16,7 @@ replaying the captured session, so the browser only runs at login time.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from collections import Counter
@@ -307,13 +308,25 @@ def login(
     return snap
 
 
+def _chrome_instalado() -> bool:
+    """Google Chrome installed on Windows, where Playwright's "chrome" channel looks for it."""
+    for var in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        base = os.environ.get(var)
+        if base and os.path.isfile(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe")):
+            return True
+    return False
+
+
 def _canal_padrao() -> str | None:
-    """On Windows use the Edge that ships with it (no browser download needed)."""
+    """On Windows, the Google Chrome the store already uses for the Simpllis (location included);
+    without it, the Edge that ships with Windows. No browser download either way."""
     import sys
 
     if config.chromium_path() or config.browser_channel():
         return config.browser_channel()
-    return "msedge" if sys.platform.startswith("win") else None
+    if not sys.platform.startswith("win"):
+        return None
+    return "chrome" if _chrome_instalado() else "msedge"
 
 
 LOGAR_PATH = "/login/logar"
@@ -386,15 +399,26 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
 
     with sync_playwright() as p:
         kwargs: dict[str, Any] = {"headless": False, "locale": "pt-BR", "no_viewport": True}
+        canal = None if config.chromium_path() else _canal_padrao()
         if config.chromium_path():
             kwargs["executable_path"] = config.chromium_path()
-        elif _canal_padrao():
-            kwargs["channel"] = _canal_padrao()
+        elif canal:
+            kwargs["channel"] = canal
+        # Chrome gets its own profile: one Edge wrote may be newer than the Chrome reading it.
+        perfil = config.home() / ("navegador-chrome" if canal == "chrome" else "navegador")
         try:
-            context = p.chromium.launch_persistent_context(str(config.home() / "navegador"), **kwargs)
+            context = p.chromium.launch_persistent_context(str(perfil), **kwargs)
         except Exception as exc:  # pragma: no cover - depends on install
             raise BrowserUnavailable(f"Não consegui abrir o navegador ({exc}).") from exc
         try:
+            # The Simpllis login page asks for the location as it opens (the account of the
+            # assistência works that way): allowed here, for the Simpllis only, so nobody has to
+            # find the browser's "Permitir" bubble. Where the PC can't tell, the page goes on without.
+            try:
+                origem = f"{urlparse(base_url).scheme}://{urlparse(base_url).netloc}"
+                context.grant_permissions(["geolocation"], origin=origem)
+            except Exception:  # noqa: BLE001 - the person can still allow it in the window
+                pass
             if renovar:
                 # Só os cookies do Simpllis: os do "Não sou um robô" ficam.
                 context.clear_cookies(domain=re.compile(r"(^|\.)" + re.escape(host or "simpllis.app") + "$"))
@@ -412,7 +436,8 @@ def entrar_manual(base_url: str | None = None, timeout_ms: int = 0, *, renovar: 
                 if email_input is not None and password_input is not None:
                     email_input.fill(email)
                     password_input.fill(password)
-            # A pessoa marca "Não sou um robô", entra e escolhe a empresa; espera sair do /auth.
+            # A pessoa marca "Não sou um robô" e entra (com mais de uma empresa, escolhe a dela);
+            # espera sair do /auth.
             page.wait_for_url(lambda url: "/auth" not in urlparse(url).path, timeout=timeout_ms)
             # The login is read right away: someone closing the window a second later can't lose it.
             landing, cookies = page.url, context.cookies()

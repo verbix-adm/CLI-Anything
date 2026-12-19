@@ -1,0 +1,2 @@
+# cmd.exe can lose its labels (goto/call) in batch files with LF-only lines: keep CRLF as is.
+*.bat -text

@@ -52,8 +52,8 @@ echo goto de_novo>> "%INICIAR%"
 
 echo.
 echo Pronto. A ponte abre sozinha quando o Windows liga.
-echo Ela vai abrir o Simpllis no navegador: entre, marque "Não sou um robô"
-echo e escolha a empresa 2313 - APPLE CELL DOURADOS.
+echo Ela vai abrir o Simpllis no navegador: entre com o login da assistência,
+echo marque "Não sou um robô" e toque em Entrar.
 rem Fecha a ponte antiga (se estiver aberta) para ficar uma só: pelo processo que ela anotou e,
 rem para a versão antiga que não anota, pelo título da janela.
 "%PY%" -m cli_anything.simpllis ponte parar

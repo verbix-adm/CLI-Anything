@@ -169,8 +169,12 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
 - **Login:** the Simpllis login has reCAPTCHA, so a person logs in. When
   Simpllis asks for a login, the bridge tells Preço Certo (`situacao: "login"`,
   shown in Operação) and opens Simpllis in a browser window; whoever is at the
-  PC logs in and picks company 2313. The browser profile lives in
-  `~/.cli-anything-simpllis/navegador`.
+  PC logs in with the assistência's account (it goes straight into company
+  2313; an account with more companies picks 2313). On Windows the window is
+  the store's Google Chrome (the Edge that ships with Windows when Chrome is
+  missing), and it already allows the location the login page asks for, for
+  the Simpllis only. The browser profile lives in
+  `~/.cli-anything-simpllis/navegador-chrome` (`navegador` for Edge).
 - **Login before it runs out** (owner's request of 18/12/2026): the Simpllis
   login lasts 24 h (the `auth_bearer_token` cookie is a JWT with `iat`/`exp`).
   Each reading sends `loginDesde`/`loginVence`, so the TV and the Bancada warn
@@ -189,7 +193,7 @@ comes from the Preço Certo Bancada: the photos and the technician's comments.
   "login" every minute until someone logs in. The e-mail and password typed in that window are kept in
   `~/.cli-anything-simpllis/login.json` and filled in the next time
   (`SIMPLLIS_EMAIL` and `SIMPLLIS_PASSWORD`, when both are set, come first), so the next
-  login is: tick "Não sou um robô", Entrar, company 2313.
+  login is: tick "Não sou um robô", Entrar.
 - Each round lists the last 30 days (`tipo` tudo) plus today's sales, opens the
   detail of each movimento once (cache in `ponte-cache.json`, reopened only
   when Simpllis reports a change), keeps the ones with a service item and
