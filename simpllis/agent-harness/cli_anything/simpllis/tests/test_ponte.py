@@ -786,7 +786,7 @@ def test_os_aberta_leva_os_dados_do_aparelho_com_a_senha_para_o_i_da_bancada():
     detalhes = {
         30029200: _detalhe_html(servico, aparelho={
             "id_pessoa_item": 77, "Nome modelo": "iPhone 13", "Cor": "azul", "IMEI/SN": "356789101112131",
-            "Avarias": "  tela   trincada ", "senha": "1234", "Obs": "", "Extra": {"x": 1}}),
+            "Avarias": "tela trincada", "senha": " ab  cd ", "Obs": "   ", "Extra": {"x": 1}}),
         30029201: _detalhe_html(servico),
         30029202: _detalhe_html(servico, aparelho={"Nome modelo": "iPhone 11", "senha": "4321"}),
     }
@@ -802,8 +802,8 @@ def test_os_aberta_leva_os_dados_do_aparelho_com_a_senha_para_o_i_da_bancada():
         {"nome": "Cor", "valor": "azul"},
         {"nome": "IMEI/SN", "valor": "356789101112131"},
         {"nome": "Avarias", "valor": "tela trincada"},
-        {"nome": "senha", "valor": "1234"},
-    ], "na ordem do Simpllis, sem chave técnica, vazio nem dado aninhado"
+        {"nome": "senha", "valor": " ab  cd "},
+    ], "na ordem do Simpllis, com os espaços da senha, sem chave técnica, vazio nem dado aninhado"
     assert por_numero["29200"]["aparelho"] == "iPhone 13 azul"
     # Sem aparelho na OS, o mesmo que dá o nome: o último dispositivo do cliente.
     assert por_numero["29201"]["aparelho"] == "iPhone 14 preto"

@@ -181,7 +181,8 @@ _VAZIO = ("", "-", "--", "---")
 def atributos(dados: dict[str, Any]) -> list[dict[str, str]]:
     """The device fields as Simpllis has them (its names, in its order), for the "i" in Preço
     Certo's Bancada: model, colour, IMEI, damage, passcode (the owner chose to show it there,
-    22/12/2026). Technical keys, the device type, empty values and nested data stay out."""
+    22/12/2026). Technical keys, the device type, empty values and nested data stay out. Names are
+    tidied; values keep their spaces (a passcode may have them)."""
     out: list[dict[str, str]] = []
     for nome, valor in dados.items():
         nome = " ".join(str(nome).split())
@@ -189,8 +190,9 @@ def atributos(dados: dict[str, Any]) -> list[dict[str, str]]:
             continue
         if valor is None or isinstance(valor, (dict, list, tuple, bool)):
             continue
-        valor = " ".join(str(valor).split())
-        if valor in _VAZIO:
+        # The value goes as Simpllis has it: a passcode "ab  cd" must not become "ab cd".
+        valor = str(valor)
+        if valor.strip() in _VAZIO:
             continue
         out.append({"nome": nome, "valor": valor})
     return out

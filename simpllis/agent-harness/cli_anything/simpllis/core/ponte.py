@@ -209,7 +209,7 @@ def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str,
     }
     if status == "orcamento":
         disp = [{"nome": _corta(a.get("nome"), LIMITES["dispositivo_nome"]),
-                 "valor": _corta(a.get("valor"), LIMITES["dispositivo_valor"])}
+                 "valor": str(a.get("valor") or "")[:LIMITES["dispositivo_valor"]]}
                 for a in ordens.dispositivo(client, record, det, cache)][:MAX_DISPOSITIVO]
         if disp:
             out["dispositivo"] = disp
