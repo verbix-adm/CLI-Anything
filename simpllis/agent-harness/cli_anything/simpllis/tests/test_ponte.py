@@ -867,3 +867,31 @@ def test_senha_sai_do_cache_quando_a_os_deixa_de_ser_aberta():
     pages[""] = ([_mov_p(29400, status=0, valor="500.00", ativo=0)], None)
     ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
     assert "1111" not in json.dumps(cache)
+
+
+def test_arquivo_do_cache_nunca_guarda_senha():
+    # Revisão do PR #4: a leitura que falha no meio ainda grava o cache; a senha fica só na memória.
+    servico = [_it("troca de tela", 1, "500", "Serviço de assistência")]
+    pages = {"": ([_mov_p(29500, status=0, valor="500.00"), _mov_p(29501, pessoa=8, status=0)], None)}
+    detalhes = {
+        30029500: _detalhe_html(servico, aparelho={"Nome modelo": "iPhone 13", "senha": "1111"}),
+        30029501: _detalhe_html(servico),  # sem aparelho na OS: o do cliente, com a senha
+    }
+    devices = {8: _devs((1, {"1": "iPhone 14", "8": "2468"}))}
+    calls: list = []
+    client = _client(_simpllis(pages, detalhes, devices=devices, calls=calls))
+    cache: dict = {}
+    ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert "1111" in json.dumps(cache) and "2468" in json.dumps(cache), "na memória, a senha fica"
+    ponte.salvar_cache(cache)
+    arquivo = ponte.arquivo_cache().read_text(encoding="utf-8")
+    assert "1111" not in arquivo and "2468" not in arquivo
+    assert "1111" in json.dumps(cache), "gravar o arquivo não mexe no que está na memória"
+    # A ponte reaberta lê de novo o detalhe das OS abertas, uma vez, e volta a mandar a senha.
+    novo = ponte.carregar_cache()
+    antes = calls.count("/v1/movimento/operacoesComMercadoriasDetalhe")
+    leitura = ponte.montar_leitura(client, cache=novo, hoje=date(2026, 12, 16))
+    assert calls.count("/v1/movimento/operacoesComMercadoriasDetalhe") == antes + 1
+    por_numero = {o["numero"]: o for o in leitura["os"]}
+    assert por_numero["29500"]["dispositivo"][-1] == {"nome": "senha", "valor": "1111"}
+    assert por_numero["29501"]["dispositivo"][-1] == {"nome": "senha", "valor": "2468"}

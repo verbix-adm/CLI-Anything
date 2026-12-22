@@ -119,7 +119,23 @@ def carregar_cache() -> dict[str, Any]:
 
 
 def salvar_cache(cache: dict[str, Any]) -> None:
-    _locked_save_json(arquivo_cache(), cache)
+    """Saves the cache without any device passcode: they stay only in memory while the bridge runs,
+    even when a reading fails half-way. The open OS details go to the file without ``dispositivo``,
+    so a restarted bridge reads them again once; the customers' devices are not saved at all."""
+    _locked_save_json(arquivo_cache(), _sem_senhas(cache))
+
+
+def _sem_senhas(cache: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in cache.items() if k != "dispositivos"}
+    movs = cache.get("mov")
+    if isinstance(movs, dict):
+        out["mov"] = {}
+        for chave, item in movs.items():
+            det = item.get("detalhe") if isinstance(item, dict) else None
+            if isinstance(det, dict) and det.get("dispositivo"):
+                item = {**item, "detalhe": {k: v for k, v in det.items() if k != "dispositivo"}}
+            out["mov"][chave] = item
+    return out
 
 
 # ── leitura ─────────────────────────────────────────────────────────────
