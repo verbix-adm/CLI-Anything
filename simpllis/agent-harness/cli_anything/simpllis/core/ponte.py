@@ -52,8 +52,9 @@ JANELA_DIAS = 30
 INTERVALO_S = 60
 # Same caps as Preço Certo (lib/assistencia.ts): never let one odd OS reject the whole reading.
 LIMITES = {"cliente": 160, "telefone": 40, "aparelho": 160, "defeito": 1000, "vendedor": 120,
-           "item_nome": 200, "item_grupo": 120}
+           "item_nome": 200, "item_grupo": 120, "dispositivo_nome": 60, "dispositivo_valor": 300}
 MAX_ITENS = 80
+MAX_DISPOSITIVO = 40
 
 
 class PonteErro(RuntimeError):
@@ -118,7 +119,23 @@ def carregar_cache() -> dict[str, Any]:
 
 
 def salvar_cache(cache: dict[str, Any]) -> None:
-    _locked_save_json(arquivo_cache(), cache)
+    """Saves the cache without any device passcode: they stay only in memory while the bridge runs,
+    even when a reading fails half-way. The open OS details go to the file without ``dispositivo``,
+    so a restarted bridge reads them again once; the customers' devices are not saved at all."""
+    _locked_save_json(arquivo_cache(), _sem_senhas(cache))
+
+
+def _sem_senhas(cache: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in cache.items() if k != "dispositivos"}
+    movs = cache.get("mov")
+    if isinstance(movs, dict):
+        out["mov"] = {}
+        for chave, item in movs.items():
+            det = item.get("detalhe") if isinstance(item, dict) else None
+            if isinstance(det, dict) and det.get("dispositivo"):
+                item = {**item, "detalhe": {k: v for k, v in det.items() if k != "dispositivo"}}
+            out["mov"][chave] = item
+    return out
 
 
 # ── leitura ─────────────────────────────────────────────────────────────
@@ -159,7 +176,8 @@ def _item(item: dict[str, Any]) -> dict[str, Any]:
 def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
                   cache: dict[str, Any], conhecidos: set[str] | None = None,
                   inteiras: str = "") -> dict[str, Any]:
-    """One OS in the bridge format (never the device passcode: parsing drops it).
+    """One OS in the bridge format. Only an open OS (a quote) carries ``dispositivo``, the device
+    fields with the passcode, for the "i" in Preço Certo's Bancada (owner's choice, 22/12/2026).
 
     ``conhecidos``: starts of the comment lines the bridge wrote on this OS (its journal), so a line
     the seller typed in the same shape stays in ``defeito``; ``inteiras``, the comment lines it knows
@@ -172,7 +190,7 @@ def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str,
         valor = round(float(os_.valor or 0), 2)
     except (TypeError, ValueError):
         valor = 0.0
-    return {
+    out = {
         "id": str(record.get("id_movimento")),
         "numero": str(record.get("codigo_movimento")),
         "status": status,
@@ -189,6 +207,13 @@ def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str,
         "vendedor": _corta(record.get("vendedor_nome"), LIMITES["vendedor"]),
         "itens": [_item(i) for i in (det.get("itens") or [])][:MAX_ITENS],
     }
+    if status == "orcamento":
+        disp = [{"nome": _corta(a.get("nome"), LIMITES["dispositivo_nome"]),
+                 "valor": str(a.get("valor") or "")[:LIMITES["dispositivo_valor"]]}
+                for a in ordens.dispositivo(client, record, det, cache)][:MAX_DISPOSITIVO]
+        if disp:
+            out["dispositivo"] = disp
+    return out
 
 
 def nao_e_os(record: dict[str, Any]) -> dict[str, Any]:
@@ -235,6 +260,8 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
     # mas a lista de vendas do dia garante).
     registros += mov.listar(client, hoje, hoje, tipo="vendas")
     vistos: dict[str, dict[str, Any]] = {}
+    abertas: set[str] = set()  # open OS: the only ones whose device passcode stays in the cache
+    clientes: set[str] = set()
     for r in registros:
         chave = str(r.get("id_movimento"))
         if chave in vistos:
@@ -246,13 +273,17 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
         if not mov.tem_servico(det.get("itens") or []):
             vistos[chave] = nao_e_os(r)
             continue
+        if mov.status_nome(r) == "orcamento":
+            abertas.add(chave)
+            if r.get("id_pessoa"):
+                clientes.add(str(r.get("id_pessoa")))
         d = (diario_comentarios or {}).get(chave)
         vistos[chave] = os_da_leitura(client, r, det, cache,
                                       comentarios.conhecidos_do_diario(d) if d else None,
                                       comentarios.inteiras_do_diario(d))
         if observacoes is not None:
             observacoes[chave] = str(r.get("observacao") or "")
-    _poda_cache(cache, {str(r.get("id_movimento")) for r in registros})
+    _poda_cache(cache, {str(r.get("id_movimento")) for r in registros}, abertas, clientes)
     return {
         "formato": FORMATO,
         "situacao": "ok",
@@ -262,12 +293,24 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
     }
 
 
-def _poda_cache(cache: dict[str, Any], vivos: set[str]) -> None:
-    """Forget details of movimentos that left the window (keeps the cache file small)."""
+def _poda_cache(cache: dict[str, Any], vivos: set[str], abertas: set[str] | None = None,
+                clientes_abertos: set[str] | None = None) -> None:
+    """Forget details of movimentos that left the window (keeps the cache file small). The device
+    passcode stays only on open OS: paid, deleted, cancelled or without a service, it is dropped
+    from the cached detail, and so are the passcodes of customers with no open OS (their devices
+    stay in ``pessoa``, without passcodes, to name the device without asking Simpllis again)."""
     movs = cache.get("mov")
     if isinstance(movs, dict):
         for chave in [k for k in movs if k not in vivos]:
             movs.pop(chave, None)
+        for chave, item in movs.items():
+            det = item.get("detalhe") if isinstance(item, dict) else None
+            if abertas is not None and chave not in abertas and isinstance(det, dict) and det.get("dispositivo"):
+                det["dispositivo"] = []
+    devs = cache.get("dispositivos")
+    if clientes_abertos is not None and isinstance(devs, dict):
+        for pid in [p for p in devs if p not in clientes_abertos]:
+            devs.pop(pid, None)
 
 
 def aviso(situacao: str) -> dict[str, Any]:

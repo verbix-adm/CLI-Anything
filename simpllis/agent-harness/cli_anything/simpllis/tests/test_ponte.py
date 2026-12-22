@@ -99,7 +99,8 @@ def test_leitura_leva_so_as_os_no_formato_do_preco_certo():
     assert paga["id"] == "30029093" and paga["vendedor"] == "Geral Loja 1"
     assert aberta["status"] == "orcamento" and aberta["pagaEm"] is None
     assert len(aberta["defeito"]) == 1000, "texto longo é cortado, para não recusar a leitura inteira"
-    assert "4321" not in json.dumps(leitura), "a senha do aparelho nunca sai"
+    assert "4321" not in json.dumps(leitura), "a senha do aparelho da OS paga não sai"
+    assert "dispositivo" not in paga and "dispositivo" not in aberta, "sem dados do aparelho, nada vai"
     # As duas listas (30 dias e vendas de hoje) trazem a mesma venda: entra uma vez só.
     assert calls.count("/v2/movimento/lista") == 2
     detalhes_abertos = calls.count("/v1/movimento/operacoesComMercadoriasDetalhe")
@@ -763,3 +764,173 @@ def test_no_windows_a_janela_usa_o_chrome_da_loja_e_ja_deixa_a_localizacao(monke
     perfil, kw = abertos[0]
     assert kw["channel"] == "chrome" and perfil.endswith("navegador-chrome")
     assert permitido == [(["geolocation"], "https://simpllis.app")], "só o Simpllis"
+
+
+def _devs(*itens):
+    """Customer devices as /v1/pessoa/buscarItensPessoa returns them (newest = biggest id)."""
+    return {"itens": json.dumps({"1114": {
+        "nome_tipo": "dispositivo",
+        "atributos": {"1": "Nome modelo", "2": "Cor", "3": "IMEI/SN", "5": "Avarias", "8": "senha"},
+        "itens": {str(i): {**d, "ativo": 1} for i, d in itens}}})}
+
+
+def test_os_aberta_leva_os_dados_do_aparelho_com_a_senha_para_o_i_da_bancada():
+    # Pedido do dono, 22/12/2026: o “i” da Bancada mostra os dados do dispositivo, a senha inclusive.
+    hoje = date.today().isoformat()
+    pages = {"": ([
+        _mov_p(29200, status=0, valor="500.00"),
+        _mov_p(29201, pessoa=8, status=0, valor="300.00"),  # sem aparelho na OS: o do cliente
+        _mov_p(29202, pessoa=9, status=1, valor="200.00", venda=f"{hoje} 10:00:00"),
+    ], None)}
+    servico = [_it("troca de tela", 1, "500", "Serviço de assistência")]
+    detalhes = {
+        30029200: _detalhe_html(servico, aparelho={
+            "id_pessoa_item": 77, "Nome modelo": "iPhone 13", "Cor": "azul", "IMEI/SN": "356789101112131",
+            "Avarias": "tela trincada", "senha": " ab  cd ", "Obs": "   ", "Extra": {"x": 1}}),
+        30029201: _detalhe_html(servico),
+        30029202: _detalhe_html(servico, aparelho={"Nome modelo": "iPhone 11", "senha": "4321"}),
+    }
+    devices = {8: _devs((1, {"1": "iPhone 8", "8": "0000"}),
+                        (5, {"1": "iPhone 14", "2": "preto", "5": "tampa riscada", "8": " 24  68 "})),
+               9: _devs((1, {"1": "iPhone 11", "8": "4321"}))}
+    cache: dict = {}
+    client = _client(_simpllis(pages, detalhes, devices=devices))
+    leitura = ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    por_numero = {o["numero"]: o for o in leitura["os"]}
+    assert por_numero["29200"]["dispositivo"] == [
+        {"nome": "Nome modelo", "valor": "iPhone 13"},
+        {"nome": "Cor", "valor": "azul"},
+        {"nome": "IMEI/SN", "valor": "356789101112131"},
+        {"nome": "Avarias", "valor": "tela trincada"},
+        {"nome": "senha", "valor": " ab  cd "},
+    ], "na ordem do Simpllis, com os espaços da senha, sem chave técnica, vazio nem dado aninhado"
+    assert por_numero["29200"]["aparelho"] == "iPhone 13 azul"
+    # Sem aparelho na OS, o mesmo que dá o nome: o último dispositivo do cliente.
+    assert por_numero["29201"]["aparelho"] == "iPhone 14 preto"
+    assert por_numero["29201"]["dispositivo"] == [
+        {"nome": "Nome modelo", "valor": "iPhone 14"},
+        {"nome": "Cor", "valor": "preto"},
+        {"nome": "Avarias", "valor": "tampa riscada"},
+        {"nome": "senha", "valor": " 24  68 "},
+    ], "a senha do aparelho do cliente também vai com os espaços"
+    # Paga: não vai, e a senha não fica no arquivo do cache (nem o aparelho do cliente sem OS aberta).
+    assert "dispositivo" not in por_numero["29202"]
+    assert "4321" not in json.dumps(leitura) and "4321" not in json.dumps(cache)
+    assert sorted(cache["dispositivos"]) == ["8"]
+
+
+def test_cache_antigo_le_o_detalhe_de_novo_uma_vez_e_guarda_o_aparelho_sem_senha():
+    pages = {"": ([_mov_p(29300, status=0, valor="500.00")], None)}
+    detalhes = {30029300: _detalhe_html([_it("troca de tela", 1, "500", "Serviço de assistência")],
+                                        aparelho={"Nome modelo": "iPhone 13", "senha": "1234"})}
+    calls: list = []
+    client = _client(_simpllis(pages, detalhes, calls=calls))
+    cache: dict = {}
+    ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    # O cache de uma ponte de antes: o detalhe sem “dispositivo” e o aparelho do cliente sem a senha.
+    for item in cache["mov"].values():
+        item["detalhe"].pop("dispositivo")
+    cache["pessoa"] = {"7": [{"tipo": "dispositivo", "Nome modelo": "iPhone 8"}]}
+    antes = calls.count("/v1/movimento/operacoesComMercadoriasDetalhe")
+    leitura = ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert calls.count("/v1/movimento/operacoesComMercadoriasDetalhe") == antes + 1
+    assert leitura["os"][0]["dispositivo"][-1] == {"nome": "senha", "valor": "1234"}
+    assert cache["pessoa"] == {"7": [{"tipo": "dispositivo", "Nome modelo": "iPhone 8"}]}, "sem senha, fica"
+    ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert calls.count("/v1/movimento/operacoesComMercadoriasDetalhe") == antes + 1, "depois, usa o cache"
+
+
+def test_os_aberta_sem_aparelho_tira_nome_e_senha_do_mesmo_aparelho_do_cliente():
+    # Revisão do PR #4: o nome guardado de antes (iPhone 8) não se junta ao IMEI e à senha do
+    # aparelho novo do cliente (iPhone 14).
+    pages = {"": ([_mov_p(29700, pessoa=8, status=0, valor="300.00")], None)}
+    detalhes = {30029700: _detalhe_html([_it("troca de tela", 1, "300", "Serviço de assistência")])}
+    devices = {8: _devs((1, {"1": "iPhone 8"}), (5, {"1": "iPhone 14", "2": "preto", "8": "2468"}))}
+    client = _client(_simpllis(pages, detalhes, devices=devices))
+    cache: dict = {"pessoa": {"8": [{"tipo": "dispositivo", "Nome modelo": "iPhone 8"}]}}
+    os_ = ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))["os"][0]
+    assert os_["aparelho"] == "iPhone 14 preto"
+    assert os_["dispositivo"][0] == {"nome": "Nome modelo", "valor": "iPhone 14"}
+    assert os_["dispositivo"][-1] == {"nome": "senha", "valor": "2468"}
+    assert cache["pessoa"]["8"][0]["Nome modelo"] == "iPhone 14" and "2468" not in json.dumps(cache["pessoa"])
+
+
+def test_os_paga_sem_aparelho_guarda_o_nome_sem_senha_e_nao_pergunta_de_novo():
+    # Revisão do PR #4: a OS paga sem aparelho dá o nome pelo aparelho do cliente; ele fica no
+    # cache, sem a senha, e o Simpllis não é consultado de novo a cada leitura.
+    hoje = date.today().isoformat()
+    pages = {"": ([_mov_p(29600, pessoa=9, status=1, valor="200.00", venda=f"{hoje} 10:00:00")], None)}
+    detalhes = {30029600: _detalhe_html([_it("troca de tela", 1, "200", "Serviço de assistência")])}
+    devices = {9: _devs((1, {"1": "iPhone 11", "8": "4321"}))}
+    calls: list = []
+    client = _client(_simpllis(pages, detalhes, devices=devices, calls=calls))
+    cache: dict = {}
+    leitura = ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert leitura["os"][0]["aparelho"] == "iPhone 11" and "dispositivo" not in leitura["os"][0]
+    assert "4321" not in json.dumps(cache), "da OS paga, a senha nem entra na ponte"
+    assert calls.count("/v1/pessoa/buscarItensPessoa") == 1
+    ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert calls.count("/v1/pessoa/buscarItensPessoa") == 1, "a leitura seguinte usa o cache"
+    ponte.salvar_cache(cache)
+    novo = ponte.carregar_cache()
+    assert novo["pessoa"]["9"][0]["Nome modelo"] == "iPhone 11"
+    leitura = ponte.montar_leitura(client, cache=novo, hoje=date(2026, 12, 16))
+    assert leitura["os"][0]["aparelho"] == "iPhone 11"
+    assert calls.count("/v1/pessoa/buscarItensPessoa") == 1, "nem depois de reabrir a ponte"
+
+
+def test_senha_sai_do_cache_quando_a_os_deixa_de_ser_aberta():
+    # Revisão do PR #4: OS cancelada, excluída ou sem serviço não guarda a senha no cache.
+    hoje = date.today().isoformat()
+    servico = [_it("troca de tela", 1, "500", "Serviço de assistência")]
+    capa = [_it("Capa", 0, "60", "ACESSORIOS")]
+    aparelho = lambda senha: {"Nome modelo": "iPhone 13", "senha": senha}  # noqa: E731
+    detalhes = {
+        30029400: _detalhe_html(servico, aparelho=aparelho("1111")),
+        30029401: _detalhe_html(capa, aparelho=aparelho("2222")),  # venda sem serviço: não é OS
+        30029402: _detalhe_html(capa, aparelho=aparelho("3333")),  # orçamento sem serviço
+    }
+    pages = {"": ([
+        _mov_p(29400, status=0, valor="500.00"),
+        _mov_p(29401, status=1, valor="60.00", venda=f"{hoje} 10:00:00"),
+        _mov_p(29402, status=0, valor="60.00"),
+    ], None)}
+    cache: dict = {}
+    client = _client(_simpllis(pages, detalhes))
+    leitura = ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert {o["numero"]: o.get("dispositivo") for o in leitura["os"]}["29400"][-1]["valor"] == "1111"
+    texto = json.dumps(cache)
+    assert "1111" in texto, "a OS aberta guarda a senha"
+    assert "2222" not in texto and "3333" not in texto, "o que não é OS aberta não guarda"
+    # A OS aberta foi excluída no Simpllis: a senha sai do cache na leitura seguinte.
+    pages[""] = ([_mov_p(29400, status=0, valor="500.00", ativo=0)], None)
+    ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert "1111" not in json.dumps(cache)
+
+
+def test_arquivo_do_cache_nunca_guarda_senha():
+    # Revisão do PR #4: a leitura que falha no meio ainda grava o cache; a senha fica só na memória.
+    servico = [_it("troca de tela", 1, "500", "Serviço de assistência")]
+    pages = {"": ([_mov_p(29500, status=0, valor="500.00"), _mov_p(29501, pessoa=8, status=0)], None)}
+    detalhes = {
+        30029500: _detalhe_html(servico, aparelho={"Nome modelo": "iPhone 13", "senha": "1111"}),
+        30029501: _detalhe_html(servico),  # sem aparelho na OS: o do cliente, com a senha
+    }
+    devices = {8: _devs((1, {"1": "iPhone 14", "8": "2468"}))}
+    calls: list = []
+    client = _client(_simpllis(pages, detalhes, devices=devices, calls=calls))
+    cache: dict = {}
+    ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert "1111" in json.dumps(cache) and "2468" in json.dumps(cache), "na memória, a senha fica"
+    ponte.salvar_cache(cache)
+    arquivo = ponte.arquivo_cache().read_text(encoding="utf-8")
+    assert "1111" not in arquivo and "2468" not in arquivo
+    assert "1111" in json.dumps(cache), "gravar o arquivo não mexe no que está na memória"
+    # A ponte reaberta lê de novo o detalhe das OS abertas, uma vez, e volta a mandar a senha.
+    novo = ponte.carregar_cache()
+    antes = calls.count("/v1/movimento/operacoesComMercadoriasDetalhe")
+    leitura = ponte.montar_leitura(client, cache=novo, hoje=date(2026, 12, 16))
+    assert calls.count("/v1/movimento/operacoesComMercadoriasDetalhe") == antes + 1
+    por_numero = {o["numero"]: o for o in leitura["os"]}
+    assert por_numero["29500"]["dispositivo"][-1] == {"nome": "senha", "valor": "1111"}
+    assert por_numero["29501"]["dispositivo"][-1] == {"nome": "senha", "valor": "2468"}

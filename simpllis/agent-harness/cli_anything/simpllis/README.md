@@ -39,7 +39,7 @@ See `SIMPLLIS.md` for the architecture and the endpoint map.
 - A OS é aberta como **orçamento** (`status` 0) e vira **venda** (`status` 1) quando o cliente paga e retira. O número é `codigo_movimento`; `data_hora_cadastro` é a entrada e `data_hora_venda` (na venda) é a retirada.
 - Orçamento a R$ 0,00 = ainda sem orçamento; com valor = orçado.
 - O Simpllis não registra técnico dessas OS, e a loja não preenche a data de entrega: o técnico vem da Bancada do Preço Certo e, sem data de entrega, o prazo é o padrão do Preço Certo (fechamento do dia de loja seguinte à entrada). O pipeline do Simpllis não é usado.
-- Senhas de aparelho do cadastro do cliente são descartadas na leitura.
+- Os dados cadastrados com o aparelho (IMEI, avarias e a senha) vão ao Preço Certo só na OS aberta (orçamento), no campo `dispositivo`, para o “i” da Bancada (escolha do dono, 22/12/2026). A senha nunca é gravada no arquivo de cache da ponte (`ponte-cache.json`), nem quando uma leitura falha no meio: fica só na memória enquanto a ponte roda, e a ponte reaberta lê de novo o detalhe das OS abertas. Na memória, ela sai quando a OS deixa de estar aberta.
 - **Sessão:** o login tem reCAPTCHA. Basta o cookie `_bsid` de um navegador logado (`auth import-cookies`).
 
 ## Ponte para o Preço Certo (assistência técnica)

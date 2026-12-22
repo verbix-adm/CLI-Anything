@@ -27,7 +27,11 @@ def _hoje() -> date:
 def _cache(cache: dict[str, Any] | None) -> dict[str, Any]:
     cache = cache if cache is not None else {}
     cache.setdefault("mov", {})
+    # The customer's devices: ``pessoa`` without passcodes, to name the device (it goes to the cache
+    # file, as before); ``dispositivos`` with them, for the "i", only while the customer has an open
+    # OS and never in the file.
     cache.setdefault("pessoa", {})
+    cache.setdefault("dispositivos", {})
     cache.setdefault("fone", {})
     return cache
 
@@ -37,11 +41,34 @@ def detalhe_cacheado(client: SimpllisClient, record: dict[str, Any], cache: dict
     key = str(record.get("id_movimento"))
     versao = "|".join(str(record.get(k)) for k in ("data_hora_registro", "status", "valor", "ativo"))
     hit = cache["mov"].get(key)
-    if hit and hit.get("versao") == versao:
+    # A detail cached before the bridge sent the device fields is read again once.
+    if hit and hit.get("versao") == versao and "dispositivo" in (hit.get("detalhe") or {}):
         return hit["detalhe"]
     det = mov.detalhe(client, key)
     cache["mov"][key] = {"versao": versao, "detalhe": det}
     return det
+
+
+def _devs_cliente(client: SimpllisClient, record: dict[str, Any], cache: dict[str, Any] | None,
+                  com_senha: bool) -> list[dict[str, str]]:
+    """The customer's devices, read once: with the passcode for an open OS (the "i"), and without it
+    otherwise, so a paid OS never brings a passcode into the bridge."""
+    cache = _cache(cache)
+    pid = str(record["id_pessoa"])
+    balde = "dispositivos" if com_senha else "pessoa"
+    if pid not in cache[balde]:
+        try:
+            devs = mov.dispositivos_cliente(client, pid, com_senha=com_senha)
+        except Exception:  # noqa: BLE001 - device is a nice-to-have
+            devs = []
+        if com_senha:
+            cache["dispositivos"][pid] = devs
+        cache["pessoa"][pid] = [mov.sem_senha(d) for d in devs]
+    return cache[balde][pid]
+
+
+def _aberta(record: dict[str, Any]) -> bool:
+    return mov.status_nome(record) == "orcamento"
 
 
 def _aparelho(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
@@ -49,15 +76,20 @@ def _aparelho(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any
     nome = mov.nome_aparelho(det.get("aparelho") or {})
     if nome or not record.get("id_pessoa"):
         return nome
-    cache = _cache(cache)
-    pid = str(record["id_pessoa"])
-    if pid not in cache["pessoa"]:
-        try:
-            cache["pessoa"][pid] = mov.dispositivos_cliente(client, pid)
-        except Exception:  # noqa: BLE001 - device is a nice-to-have
-            cache["pessoa"][pid] = []
-    devs = cache["pessoa"][pid]
+    # An open OS takes the name from the same read as the "i" (``dispositivo``): name, IMEI and
+    # passcode always of the same device.
+    devs = _devs_cliente(client, record, cache, com_senha=_aberta(record))
     return mov.nome_aparelho(devs[0]) if devs else ""
+
+
+def dispositivo(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
+                cache: dict[str, Any] | None) -> list[dict[str, str]]:
+    """The fields of the device ``_aparelho`` names (the OS one or, without it, the customer's
+    latest), passcode included, for the "i" in Preço Certo's Bancada."""
+    if mov.nome_aparelho(det.get("aparelho") or {}) or not record.get("id_pessoa"):
+        return list(det.get("dispositivo") or [])
+    devs = _devs_cliente(client, record, cache, com_senha=True)
+    return mov.atributos(devs[0]) if devs else []
 
 
 def _telefone(client: SimpllisClient, record: dict[str, Any], cache: dict[str, Any] | None) -> str:
