@@ -289,6 +289,8 @@ def test_dispositivos_ignora_senha_e_inativos():
                                                     "3": {"1": "iPhone 15", "8": "9", "ativo": 0}}}})}
     devs = movimentos.parse_dispositivos(data)
     assert devs == [{"tipo": "dispositivo", "Nome modelo": "iPhone 8", "IMEI/SN": "x"}]
+    assert movimentos.parse_dispositivos(data, com_senha=True) == [
+        {"tipo": "dispositivo", "Nome modelo": "iPhone 8", "IMEI/SN": "x", "senha": "0"}]
     assert movimentos.parse_dispositivos({}) == [] and movimentos.parse_dispositivos("x") == []
     assert movimentos.parse_telefone([{"celulares": None, "whatsapp": "6799"}]) == "6799"
 
@@ -341,6 +343,9 @@ def test_parse_detalhe_itens_e_aparelho():
     assert [i["nome"] for i in det["itens"]] == ["troca de bateria", "película"]
     assert det["observacao"] == "bateria estufada & delay" and det["data_entrega"] == "2026-12-18 17:00:00"
     assert det["aparelho"] == {"Nome modelo": "iPhone 11", "Cor": "preto"}
+    # Para o “i” da Bancada (dono, 22/12/2026), todos os dados do dispositivo, com a senha.
+    assert det["dispositivo"] == [{"nome": "Nome modelo", "valor": "iPhone 11"}, {"nome": "Cor", "valor": "preto"},
+                                  {"nome": "senha", "valor": "1"}]
     assert movimentos.nome_aparelho(det["aparelho"]) == "iPhone 11 preto"
     assert movimentos.tem_servico(det["itens"]) and movimentos.valor_servicos(det["itens"]) == 240.0
     assert movimentos.parse_detalhe("")["itens"] == []

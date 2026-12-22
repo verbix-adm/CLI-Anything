@@ -91,6 +91,7 @@ def parse_detalhe(page: str) -> dict[str, Any]:
                 aparelho = json.loads(aparelho)
         except ValueError:
             aparelho = {}
+    dispositivo = atributos(aparelho) if isinstance(aparelho, dict) else []
     if isinstance(aparelho, dict):
         aparelho = {k: v for k, v in aparelho.items() if not _sensivel(str(k))}
     return {
@@ -101,6 +102,8 @@ def parse_detalhe(page: str) -> dict[str, Any]:
         "data_entrega": hidden.get("dataEntregaMovimento", ""),
         "status": hidden.get("status", ""),
         "aparelho": aparelho if isinstance(aparelho, dict) else {},
+        # Every field of the OS device, the passcode included, for the "i" in Preço Certo's Bancada.
+        "dispositivo": dispositivo,
     }
 
 
@@ -109,13 +112,15 @@ def detalhe(client: SimpllisClient, id_movimento: int | str) -> dict[str, Any]:
     return parse_detalhe(page if isinstance(page, str) else "")
 
 
-def dispositivos_cliente(client: SimpllisClient, id_pessoa: int | str) -> list[dict[str, str]]:
-    """Devices registered on the customer, newest first. Passcodes are dropped."""
+def dispositivos_cliente(client: SimpllisClient, id_pessoa: int | str,
+                         com_senha: bool = False) -> list[dict[str, str]]:
+    """Devices registered on the customer, newest first. Passcodes are dropped unless ``com_senha``
+    (the bridge keeps them for the "i" in Preço Certo's Bancada)."""
     data = client.request("POST", ITENS_PESSOA_PATH, json_body={"id_pessoa": int(id_pessoa)})
-    return parse_dispositivos(data)
+    return parse_dispositivos(data, com_senha)
 
 
-def parse_dispositivos(data: Any) -> list[dict[str, str]]:
+def parse_dispositivos(data: Any, com_senha: bool = False) -> list[dict[str, str]]:
     tipos = data.get("itens") if isinstance(data, dict) else None
     if isinstance(tipos, str):
         try:
@@ -133,7 +138,7 @@ def parse_dispositivos(data: Any) -> list[dict[str, str]]:
             dev = {"tipo": str(tipo.get("nome_tipo") or "")}
             for attr_id, valor in item.items():
                 nome = str(nomes.get(attr_id) or "")
-                if nome and not _sensivel(nome):
+                if nome and (com_senha or not _sensivel(nome)):
                     dev[nome] = str(valor or "").strip()
             try:
                 ordem = int(item_id)
@@ -167,6 +172,28 @@ def parse_telefone(data: Any) -> str:
         if rec.get(key):
             return str(rec[key]).strip()
     return ""
+
+
+_TECNICO = re.compile(r"^id(_|$)", re.I)
+_VAZIO = ("", "-", "--", "---")
+
+
+def atributos(dados: dict[str, Any]) -> list[dict[str, str]]:
+    """The device fields as Simpllis has them (its names, in its order), for the "i" in Preço
+    Certo's Bancada: model, colour, IMEI, damage, passcode (the owner chose to show it there,
+    22/12/2026). Technical keys, the device type, empty values and nested data stay out."""
+    out: list[dict[str, str]] = []
+    for nome, valor in dados.items():
+        nome = " ".join(str(nome).split())
+        if not nome or nome.lower() == "tipo" or _TECNICO.match(nome):
+            continue
+        if valor is None or isinstance(valor, (dict, list, tuple, bool)):
+            continue
+        valor = " ".join(str(valor).split())
+        if valor in _VAZIO:
+            continue
+        out.append({"nome": nome, "valor": valor})
+    return out
 
 
 def _sensivel(nome: str) -> bool:
