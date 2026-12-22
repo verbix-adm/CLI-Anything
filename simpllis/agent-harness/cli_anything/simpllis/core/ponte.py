@@ -297,7 +297,8 @@ def _poda_cache(cache: dict[str, Any], vivos: set[str], abertas: set[str] | None
                 clientes_abertos: set[str] | None = None) -> None:
     """Forget details of movimentos that left the window (keeps the cache file small). The device
     passcode stays only on open OS: paid, deleted, cancelled or without a service, it is dropped
-    from the cached detail, and so are the devices of customers with no open OS."""
+    from the cached detail, and so are the passcodes of customers with no open OS (their devices
+    stay in ``pessoa``, without passcodes, to name the device without asking Simpllis again)."""
     movs = cache.get("mov")
     if isinstance(movs, dict):
         for chave in [k for k in movs if k not in vivos]:

@@ -27,8 +27,10 @@ def _hoje() -> date:
 def _cache(cache: dict[str, Any] | None) -> dict[str, Any]:
     cache = cache if cache is not None else {}
     cache.setdefault("mov", {})
-    # The customer's devices, passcodes included (``dispositivo``). The old bucket had no passcode.
-    cache.pop("pessoa", None)
+    # The customer's devices: ``pessoa`` without passcodes, to name the device (it goes to the cache
+    # file, as before); ``dispositivos`` with them, for the "i", only while the customer has an open
+    # OS and never in the file.
+    cache.setdefault("pessoa", {})
     cache.setdefault("dispositivos", {})
     cache.setdefault("fone", {})
     return cache
@@ -47,16 +49,23 @@ def detalhe_cacheado(client: SimpllisClient, record: dict[str, Any], cache: dict
     return det
 
 
-def _devs_cliente(client: SimpllisClient, record: dict[str, Any],
-                  cache: dict[str, Any] | None) -> list[dict[str, str]]:
+def _devs_cliente(client: SimpllisClient, record: dict[str, Any], cache: dict[str, Any] | None,
+                  com_senha: bool) -> list[dict[str, str]]:
+    """The customer's devices, read once: with the passcode for an open OS (the "i"), and without it
+    otherwise, so a paid OS never brings a passcode into the bridge."""
     cache = _cache(cache)
     pid = str(record["id_pessoa"])
-    if pid not in cache["dispositivos"]:
+    balde = "dispositivos" if com_senha else "pessoa"
+    if pid not in cache[balde]:
+        senha = com_senha or mov.status_nome(record) == "orcamento"
         try:
-            cache["dispositivos"][pid] = mov.dispositivos_cliente(client, pid, com_senha=True)
+            devs = mov.dispositivos_cliente(client, pid, com_senha=senha)
         except Exception:  # noqa: BLE001 - device is a nice-to-have
-            cache["dispositivos"][pid] = []
-    return cache["dispositivos"][pid]
+            devs = []
+        if senha:
+            cache["dispositivos"][pid] = devs
+        cache["pessoa"][pid] = [mov.sem_senha(d) for d in devs]
+    return cache[balde][pid]
 
 
 def _aparelho(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
@@ -64,7 +73,7 @@ def _aparelho(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any
     nome = mov.nome_aparelho(det.get("aparelho") or {})
     if nome or not record.get("id_pessoa"):
         return nome
-    devs = _devs_cliente(client, record, cache)
+    devs = _devs_cliente(client, record, cache, com_senha=False)
     return mov.nome_aparelho(devs[0]) if devs else ""
 
 
@@ -74,7 +83,7 @@ def dispositivo(client: SimpllisClient, record: dict[str, Any], det: dict[str, A
     latest), passcode included, for the "i" in Preço Certo's Bancada."""
     if mov.nome_aparelho(det.get("aparelho") or {}) or not record.get("id_pessoa"):
         return list(det.get("dispositivo") or [])
-    devs = _devs_cliente(client, record, cache)
+    devs = _devs_cliente(client, record, cache, com_senha=True)
     return mov.atributos(devs[0]) if devs else []
 
 

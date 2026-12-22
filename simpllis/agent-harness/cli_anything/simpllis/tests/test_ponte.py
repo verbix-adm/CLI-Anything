@@ -819,7 +819,7 @@ def test_os_aberta_leva_os_dados_do_aparelho_com_a_senha_para_o_i_da_bancada():
     assert sorted(cache["dispositivos"]) == ["8"]
 
 
-def test_cache_antigo_le_o_detalhe_de_novo_uma_vez_e_esquece_o_aparelho_sem_senha():
+def test_cache_antigo_le_o_detalhe_de_novo_uma_vez_e_guarda_o_aparelho_sem_senha():
     pages = {"": ([_mov_p(29300, status=0, valor="500.00")], None)}
     detalhes = {30029300: _detalhe_html([_it("troca de tela", 1, "500", "Serviço de assistência")],
                                         aparelho={"Nome modelo": "iPhone 13", "senha": "1234"})}
@@ -835,9 +835,33 @@ def test_cache_antigo_le_o_detalhe_de_novo_uma_vez_e_esquece_o_aparelho_sem_senh
     leitura = ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
     assert calls.count("/v1/movimento/operacoesComMercadoriasDetalhe") == antes + 1
     assert leitura["os"][0]["dispositivo"][-1] == {"nome": "senha", "valor": "1234"}
-    assert "pessoa" not in cache
+    assert cache["pessoa"] == {"7": [{"tipo": "dispositivo", "Nome modelo": "iPhone 8"}]}, "sem senha, fica"
     ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
     assert calls.count("/v1/movimento/operacoesComMercadoriasDetalhe") == antes + 1, "depois, usa o cache"
+
+
+def test_os_paga_sem_aparelho_guarda_o_nome_sem_senha_e_nao_pergunta_de_novo():
+    # Revisão do PR #4: a OS paga sem aparelho dá o nome pelo aparelho do cliente; ele fica no
+    # cache, sem a senha, e o Simpllis não é consultado de novo a cada leitura.
+    hoje = date.today().isoformat()
+    pages = {"": ([_mov_p(29600, pessoa=9, status=1, valor="200.00", venda=f"{hoje} 10:00:00")], None)}
+    detalhes = {30029600: _detalhe_html([_it("troca de tela", 1, "200", "Serviço de assistência")])}
+    devices = {9: _devs((1, {"1": "iPhone 11", "8": "4321"}))}
+    calls: list = []
+    client = _client(_simpllis(pages, detalhes, devices=devices, calls=calls))
+    cache: dict = {}
+    leitura = ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert leitura["os"][0]["aparelho"] == "iPhone 11" and "dispositivo" not in leitura["os"][0]
+    assert "4321" not in json.dumps(cache), "da OS paga, a senha nem entra na ponte"
+    assert calls.count("/v1/pessoa/buscarItensPessoa") == 1
+    ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))
+    assert calls.count("/v1/pessoa/buscarItensPessoa") == 1, "a leitura seguinte usa o cache"
+    ponte.salvar_cache(cache)
+    novo = ponte.carregar_cache()
+    assert novo["pessoa"]["9"][0]["Nome modelo"] == "iPhone 11"
+    leitura = ponte.montar_leitura(client, cache=novo, hoje=date(2026, 12, 16))
+    assert leitura["os"][0]["aparelho"] == "iPhone 11"
+    assert calls.count("/v1/pessoa/buscarItensPessoa") == 1, "nem depois de reabrir a ponte"
 
 
 def test_senha_sai_do_cache_quando_a_os_deixa_de_ser_aberta():

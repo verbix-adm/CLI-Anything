@@ -201,6 +201,12 @@ def atributos(dados: dict[str, Any]) -> list[dict[str, str]]:
     return out
 
 
+def sem_senha(dev: dict[str, str]) -> dict[str, str]:
+    """A device without its passcode fields, as ``parse_dispositivos`` gives it without
+    ``com_senha``: what the bridge may keep in its cache file to name the device."""
+    return {k: str(v).strip() for k, v in dev.items() if not _sensivel(k)}
+
+
 def _sensivel(nome: str) -> bool:
     n = nome.strip().lower()
     return n in ("senha", "password", "pin", "codigo de desbloqueio", "código de desbloqueio") or "senha" in n
