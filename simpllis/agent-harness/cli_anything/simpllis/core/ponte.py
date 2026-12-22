@@ -197,9 +197,6 @@ def os_da_leitura(client: SimpllisClient, record: dict[str, Any], det: dict[str,
                 for a in ordens.dispositivo(client, record, det, cache)][:MAX_DISPOSITIVO]
         if disp:
             out["dispositivo"] = disp
-    else:
-        # Paid: the passcode does not stay in the cache file either.
-        det["dispositivo"] = []
     return out
 
 
@@ -247,6 +244,8 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
     # mas a lista de vendas do dia garante).
     registros += mov.listar(client, hoje, hoje, tipo="vendas")
     vistos: dict[str, dict[str, Any]] = {}
+    abertas: set[str] = set()  # open OS: the only ones whose device passcode stays in the cache
+    clientes: set[str] = set()
     for r in registros:
         chave = str(r.get("id_movimento"))
         if chave in vistos:
@@ -258,15 +257,17 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
         if not mov.tem_servico(det.get("itens") or []):
             vistos[chave] = nao_e_os(r)
             continue
+        if mov.status_nome(r) == "orcamento":
+            abertas.add(chave)
+            if r.get("id_pessoa"):
+                clientes.add(str(r.get("id_pessoa")))
         d = (diario_comentarios or {}).get(chave)
         vistos[chave] = os_da_leitura(client, r, det, cache,
                                       comentarios.conhecidos_do_diario(d) if d else None,
                                       comentarios.inteiras_do_diario(d))
         if observacoes is not None:
             observacoes[chave] = str(r.get("observacao") or "")
-    _poda_cache(cache, {str(r.get("id_movimento")) for r in registros},
-                {str(r.get("id_pessoa")) for r in registros
-                 if r.get("id_pessoa") and mov.ativo(r) and mov.status_nome(r) == "orcamento"})
+    _poda_cache(cache, {str(r.get("id_movimento")) for r in registros}, abertas, clientes)
     return {
         "formato": FORMATO,
         "situacao": "ok",
@@ -276,13 +277,19 @@ def montar_leitura(client: SimpllisClient, cache: dict[str, Any] | None = None, 
     }
 
 
-def _poda_cache(cache: dict[str, Any], vivos: set[str], clientes_abertos: set[str] | None = None) -> None:
-    """Forget details of movimentos that left the window (keeps the cache file small), and the
-    devices (with passcodes) of customers with no open OS."""
+def _poda_cache(cache: dict[str, Any], vivos: set[str], abertas: set[str] | None = None,
+                clientes_abertos: set[str] | None = None) -> None:
+    """Forget details of movimentos that left the window (keeps the cache file small). The device
+    passcode stays only on open OS: paid, deleted, cancelled or without a service, it is dropped
+    from the cached detail, and so are the devices of customers with no open OS."""
     movs = cache.get("mov")
     if isinstance(movs, dict):
         for chave in [k for k in movs if k not in vivos]:
             movs.pop(chave, None)
+        for chave, item in movs.items():
+            det = item.get("detalhe") if isinstance(item, dict) else None
+            if abertas is not None and chave not in abertas and isinstance(det, dict) and det.get("dispositivo"):
+                det["dispositivo"] = []
     devs = cache.get("dispositivos")
     if clientes_abertos is not None and isinstance(devs, dict):
         for pid in [p for p in devs if p not in clientes_abertos]:
