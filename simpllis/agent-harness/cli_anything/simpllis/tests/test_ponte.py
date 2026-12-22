@@ -840,6 +840,21 @@ def test_cache_antigo_le_o_detalhe_de_novo_uma_vez_e_guarda_o_aparelho_sem_senha
     assert calls.count("/v1/movimento/operacoesComMercadoriasDetalhe") == antes + 1, "depois, usa o cache"
 
 
+def test_os_aberta_sem_aparelho_tira_nome_e_senha_do_mesmo_aparelho_do_cliente():
+    # Revisão do PR #4: o nome guardado de antes (iPhone 8) não se junta ao IMEI e à senha do
+    # aparelho novo do cliente (iPhone 14).
+    pages = {"": ([_mov_p(29700, pessoa=8, status=0, valor="300.00")], None)}
+    detalhes = {30029700: _detalhe_html([_it("troca de tela", 1, "300", "Serviço de assistência")])}
+    devices = {8: _devs((1, {"1": "iPhone 8"}), (5, {"1": "iPhone 14", "2": "preto", "8": "2468"}))}
+    client = _client(_simpllis(pages, detalhes, devices=devices))
+    cache: dict = {"pessoa": {"8": [{"tipo": "dispositivo", "Nome modelo": "iPhone 8"}]}}
+    os_ = ponte.montar_leitura(client, cache=cache, hoje=date(2026, 12, 16))["os"][0]
+    assert os_["aparelho"] == "iPhone 14 preto"
+    assert os_["dispositivo"][0] == {"nome": "Nome modelo", "valor": "iPhone 14"}
+    assert os_["dispositivo"][-1] == {"nome": "senha", "valor": "2468"}
+    assert cache["pessoa"]["8"][0]["Nome modelo"] == "iPhone 14" and "2468" not in json.dumps(cache["pessoa"])
+
+
 def test_os_paga_sem_aparelho_guarda_o_nome_sem_senha_e_nao_pergunta_de_novo():
     # Revisão do PR #4: a OS paga sem aparelho dá o nome pelo aparelho do cliente; ele fica no
     # cache, sem a senha, e o Simpllis não é consultado de novo a cada leitura.

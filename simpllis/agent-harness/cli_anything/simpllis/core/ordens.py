@@ -57,15 +57,18 @@ def _devs_cliente(client: SimpllisClient, record: dict[str, Any], cache: dict[st
     pid = str(record["id_pessoa"])
     balde = "dispositivos" if com_senha else "pessoa"
     if pid not in cache[balde]:
-        senha = com_senha or mov.status_nome(record) == "orcamento"
         try:
-            devs = mov.dispositivos_cliente(client, pid, com_senha=senha)
+            devs = mov.dispositivos_cliente(client, pid, com_senha=com_senha)
         except Exception:  # noqa: BLE001 - device is a nice-to-have
             devs = []
-        if senha:
+        if com_senha:
             cache["dispositivos"][pid] = devs
         cache["pessoa"][pid] = [mov.sem_senha(d) for d in devs]
     return cache[balde][pid]
+
+
+def _aberta(record: dict[str, Any]) -> bool:
+    return mov.status_nome(record) == "orcamento"
 
 
 def _aparelho(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any],
@@ -73,7 +76,9 @@ def _aparelho(client: SimpllisClient, record: dict[str, Any], det: dict[str, Any
     nome = mov.nome_aparelho(det.get("aparelho") or {})
     if nome or not record.get("id_pessoa"):
         return nome
-    devs = _devs_cliente(client, record, cache, com_senha=False)
+    # An open OS takes the name from the same read as the "i" (``dispositivo``): name, IMEI and
+    # passcode always of the same device.
+    devs = _devs_cliente(client, record, cache, com_senha=_aberta(record))
     return mov.nome_aparelho(devs[0]) if devs else ""
 
 
