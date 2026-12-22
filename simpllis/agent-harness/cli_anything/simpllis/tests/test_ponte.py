@@ -791,7 +791,7 @@ def test_os_aberta_leva_os_dados_do_aparelho_com_a_senha_para_o_i_da_bancada():
         30029202: _detalhe_html(servico, aparelho={"Nome modelo": "iPhone 11", "senha": "4321"}),
     }
     devices = {8: _devs((1, {"1": "iPhone 8", "8": "0000"}),
-                        (5, {"1": "iPhone 14", "2": "preto", "5": "tampa riscada", "8": "2468"})),
+                        (5, {"1": "iPhone 14", "2": "preto", "5": "tampa riscada", "8": " 24  68 "})),
                9: _devs((1, {"1": "iPhone 11", "8": "4321"}))}
     cache: dict = {}
     client = _client(_simpllis(pages, detalhes, devices=devices))
@@ -811,8 +811,8 @@ def test_os_aberta_leva_os_dados_do_aparelho_com_a_senha_para_o_i_da_bancada():
         {"nome": "Nome modelo", "valor": "iPhone 14"},
         {"nome": "Cor", "valor": "preto"},
         {"nome": "Avarias", "valor": "tampa riscada"},
-        {"nome": "senha", "valor": "2468"},
-    ]
+        {"nome": "senha", "valor": " 24  68 "},
+    ], "a senha do aparelho do cliente também vai com os espaços"
     # Paga: não vai, e a senha não fica no arquivo do cache (nem o aparelho do cliente sem OS aberta).
     assert "dispositivo" not in por_numero["29202"]
     assert "4321" not in json.dumps(leitura) and "4321" not in json.dumps(cache)

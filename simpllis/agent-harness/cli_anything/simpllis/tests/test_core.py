@@ -285,12 +285,12 @@ def test_dispositivos_ignora_senha_e_inativos():
 
     data = {"itens": json.dumps({"1114": {"nome_tipo": "dispositivo",
                                           "atributos": {"1": "Nome modelo", "3": "IMEI/SN", "8": "senha"},
-                                          "itens": {"1": {"1": "iPhone 8", "3": "x", "8": "0", "ativo": 1},
+                                          "itens": {"1": {"1": "iPhone 8", "3": "x", "8": " ab  cd ", "ativo": 1},
                                                     "3": {"1": "iPhone 15", "8": "9", "ativo": 0}}}})}
     devs = movimentos.parse_dispositivos(data)
     assert devs == [{"tipo": "dispositivo", "Nome modelo": "iPhone 8", "IMEI/SN": "x"}]
     assert movimentos.parse_dispositivos(data, com_senha=True) == [
-        {"tipo": "dispositivo", "Nome modelo": "iPhone 8", "IMEI/SN": "x", "senha": "0"}]
+        {"tipo": "dispositivo", "Nome modelo": "iPhone 8", "IMEI/SN": "x", "senha": " ab  cd "}]
     assert movimentos.parse_dispositivos({}) == [] and movimentos.parse_dispositivos("x") == []
     assert movimentos.parse_telefone([{"celulares": None, "whatsapp": "6799"}]) == "6799"
 

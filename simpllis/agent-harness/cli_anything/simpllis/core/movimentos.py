@@ -139,7 +139,10 @@ def parse_dispositivos(data: Any, com_senha: bool = False) -> list[dict[str, str
             for attr_id, valor in item.items():
                 nome = str(nomes.get(attr_id) or "")
                 if nome and (com_senha or not _sensivel(nome)):
-                    dev[nome] = str(valor or "").strip()
+                    # For the "i" (``com_senha``) the value goes as Simpllis has it, like the OS
+                    # device: a passcode " ab  cd " must keep its spaces.
+                    valor = str(valor or "")
+                    dev[nome] = valor if com_senha else valor.strip()
             try:
                 ordem = int(item_id)
             except ValueError:
